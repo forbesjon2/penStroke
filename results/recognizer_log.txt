@@ -1,0 +1,11 @@
+{'train': 118577, 'val': 4961, 'test': 4962} images in 27s
+epoch 1: loss 4.418, held-out writers 62.2% (25s)
+epoch 2: loss 1.834, held-out writers 77.8% (24s)
+epoch 3: loss 1.410, held-out writers 80.4% (25s)
+epoch 4: loss 1.245, held-out writers 81.4% (25s)
+epoch 5: loss 1.149, held-out writers 83.4% (26s)
+epoch 6: loss 1.076, held-out writers 84.8% (25s)
+epoch 7: loss 1.028, held-out writers 85.2% (24s)
+epoch 8: loss 1.007, held-out writers 85.0% (27s)
+test writers: strict 83.8%, lenient 89.0% (4962 images)
+saved scratch/v17/results/checkpoints/recognizer.pt

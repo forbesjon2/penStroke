@@ -1,0 +1,235 @@
+{
+ "checkpoint": "results/checkpoints/reader-broad-filter.pt",
+ "role": "filter",
+ "design": "loss",
+ "train_images": 197759,
+ "forms": {
+  "∫": 3,
+  "∬": 3,
+  "∮": 3,
+  "∂": 3,
+  "∈": 2,
+  "∉": 3,
+  "Π": 4,
+  "Ψ": 3,
+  "Φ": 2,
+  "ψ": 3,
+  "φ": 4,
+  "ϕ": 4,
+  "δ": 2,
+  "γ": 4,
+  "μ": 3,
+  "η": 3,
+  "λ": 2,
+  "π": 2,
+  "θ": 2,
+  "Σ": 2,
+  "Ω": 1,
+  "Δ": 1
+ },
+ "copies_per_form": 300,
+ "held_out": {
+  "glyph bank val writers": {
+   "n": 4954,
+   "broad": 0.9037,
+   "judge": 0.9043
+  },
+  "glyph bank test writers": {
+   "n": 4953,
+   "broad": 0.8815,
+   "judge": 0.8954
+  },
+  "PluColl val writers": {
+   "n": 10344,
+   "broad": 0.8794,
+   "judge": 0.4484
+  },
+  "Omniglot greek, drawers 15-20": {
+   "n": 144,
+   "broad": 0.9792,
+   "judge": 0.5278,
+   "per_char": {
+    "α": {
+     "broad": 1.0,
+     "judge": 0.667
+    },
+    "β": {
+     "broad": 1.0,
+     "judge": 0.833
+    },
+    "γ": {
+     "broad": 1.0,
+     "judge": 0.0
+    },
+    "δ": {
+     "broad": 1.0,
+     "judge": 0.5
+    },
+    "ε": {
+     "broad": 0.833,
+     "judge": 0.667
+    },
+    "ζ": {
+     "broad": 1.0,
+     "judge": 0.0
+    },
+    "η": {
+     "broad": 1.0,
+     "judge": 0.667
+    },
+    "θ": {
+     "broad": 1.0,
+     "judge": 1.0
+    },
+    "ι": {
+     "broad": 1.0,
+     "judge": 0.0
+    },
+    "κ": {
+     "broad": 1.0,
+     "judge": 0.833
+    },
+    "λ": {
+     "broad": 1.0,
+     "judge": 1.0
+    },
+    "μ": {
+     "broad": 1.0,
+     "judge": 0.0
+    },
+    "ν": {
+     "broad": 0.833,
+     "judge": 0.833
+    },
+    "ξ": {
+     "broad": 1.0,
+     "judge": 0.0
+    },
+    "ο": {
+     "broad": 1.0,
+     "judge": 1.0
+    },
+    "π": {
+     "broad": 1.0,
+     "judge": 0.667
+    },
+    "ρ": {
+     "broad": 1.0,
+     "judge": 1.0
+    },
+    "σ": {
+     "broad": 0.833,
+     "judge": 0.5
+    },
+    "τ": {
+     "broad": 1.0,
+     "judge": 0.0
+    },
+    "υ": {
+     "broad": 1.0,
+     "judge": 0.0
+    },
+    "φ": {
+     "broad": 1.0,
+     "judge": 1.0
+    },
+    "χ": {
+     "broad": 1.0,
+     "judge": 1.0
+    },
+    "ψ": {
+     "broad": 1.0,
+     "judge": 0.0
+    },
+    "ω": {
+     "broad": 1.0,
+     "judge": 0.5
+    }
+   }
+  },
+  "Omniglot latin, drawers 15-20": {
+   "n": 156,
+   "broad": 0.9551,
+   "judge": 0.5833
+  },
+  "ocr_check.HAND pen paths": {
+   "n": 720,
+   "broad": 1.0,
+   "judge": 0.55,
+   "per_char": {
+    "∫": {
+     "broad": 1.0,
+     "judge": 0.525
+    },
+    "∬": {
+     "broad": 1.0,
+     "judge": 0.45
+    },
+    "∮": {
+     "broad": 1.0,
+     "judge": 0.025
+    },
+    "∂": {
+     "broad": 1.0,
+     "judge": 1.0
+    },
+    "∉": {
+     "broad": 1.0,
+     "judge": 0.375
+    },
+    "Π": {
+     "broad": 1.0,
+     "judge": 0.0
+    },
+    "Ψ": {
+     "broad": 1.0,
+     "judge": 0.4
+    },
+    "ψ": {
+     "broad": 1.0,
+     "judge": 0.575
+    },
+    "φ": {
+     "broad": 1.0,
+     "judge": 0.0
+    },
+    "ϕ": {
+     "broad": 1.0,
+     "judge": 0.975
+    },
+    "δ": {
+     "broad": 1.0,
+     "judge": 0.9
+    },
+    "γ": {
+     "broad": 1.0,
+     "judge": 0.0
+    },
+    "μ": {
+     "broad": 1.0,
+     "judge": 0.125
+    },
+    "η": {
+     "broad": 1.0,
+     "judge": 0.775
+    },
+    "λ": {
+     "broad": 1.0,
+     "judge": 1.0
+    },
+    "π": {
+     "broad": 1.0,
+     "judge": 0.775
+    },
+    "θ": {
+     "broad": 1.0,
+     "judge": 1.0
+    },
+    "Σ": {
+     "broad": 1.0,
+     "judge": 1.0
+    }
+   }
+  }
+ }
+}

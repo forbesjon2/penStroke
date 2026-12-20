@@ -1,0 +1,17 @@
+glyph bank: {'train': 118461, 'val': 4954, 'test': 4953} [27s]
+PluColl + Omniglot + forms: 79298 images (17700 from forms) [43s]
+epoch 1: loss 3.155, held-out writers 65.6% (49s)
+epoch 2: loss 1.454, held-out writers 74.7% (47s)
+epoch 3: loss 1.175, held-out writers 77.9% (47s)
+epoch 4: loss 1.048, held-out writers 81.1% (46s)
+epoch 5: loss 0.976, held-out writers 81.8% (46s)
+epoch 6: loss 0.921, held-out writers 82.9% (46s)
+epoch 7: loss 0.876, held-out writers 83.4% (46s)
+epoch 8: loss 0.849, held-out writers 83.9% (46s)
+glyph bank val writers               4954  broad  90.4%  judge  90.4%
+glyph bank test writers              4953  broad  88.1%  judge  89.5%
+PluColl val writers                 10344  broad  87.9%  judge  44.8%
+Omniglot greek, drawers 15-20         144  broad  97.9%  judge  52.8%
+Omniglot latin, drawers 15-20         156  broad  95.5%  judge  58.3%
+ocr_check.HAND pen paths              720  broad 100.0%  judge  55.0%
+saved results/checkpoints/reader-broad-filter.pt, results/v2/reader-broad-filter.json [426s]

@@ -1,0 +1,10 @@
+v2 done [143s]
+glyph bank done [157s]
+split val: 6 writers, seeds [0, 1], neatness 0.9
+                             chars legible  broad   core   math supsub  greek  latin stopped | words: letters read readable overlap
+v2 model                             61.5%  60.7%  66.9%  65.3%  73.7%  63.9%  54.5%   83.3% |               68.3%    33.9%    0.0%
+glyph bank                           88.6%  88.6%  85.6%  95.5%  94.6%  96.6%  83.4%  100.0% |               76.7%    55.3%    0.0%
+glyph bank + v2 layout                                                                      |               77.7%    56.4%    0.0%
+math via v2 layout, v2        : chars read 83.1% (840); bars covering what they span / clear of it: root 100.0% / 100.0%, fraction 100.0% / 100.0%, overline 100.0% / 100.0%
+math via v2 layout, glyphbank : chars read 93.5% (840); bars covering what they span / clear of it: root 100.0% / 100.0%, fraction 100.0% / 100.0%, overline 100.0% / 100.0%
+wrote results/v2/hws-v2.1-small-val.json [159s]

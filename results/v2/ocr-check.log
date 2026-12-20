@@ -1,0 +1,6 @@
+omniglot-greek: 480 samples; read (look-alike group) fold 50.2%, judge 50.8%, broad reader 99.0%
+omniglot-latin: 520 samples; read (look-alike group) fold 63.8%, judge 60.4%, broad reader 96.0%
+hand: 720 samples; read (look-alike group) fold 56.4%, judge 55.0%, broad reader 100.0%
+bank: 672 samples; read (look-alike group) fold 100.0%, judge 99.4%, broad reader 99.7%
+model: 720 samples; read (look-alike group) fold 53.7%, judge 51.8%, broad reader 56.0%
+-> results/v2/ocr-check.json, results/v2/ocr-check.png

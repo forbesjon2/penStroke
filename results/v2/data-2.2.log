@@ -1,0 +1,1 @@
+161867 samples (89319 own, 72548 built), 249 characters, 183 writers; dropped {'too_long': 19, 'cannot_build': 7, 'extra_not_in_vocab': 20, 'derived_not_in_vocab': 0, 'derived_unknown_writer': 0} [16s]

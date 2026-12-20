@@ -1,0 +1,1 @@
+"""Handwriting synthesis: open-data pen-stroke text generation (see README.md)."""

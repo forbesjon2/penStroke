@@ -1,0 +1,2 @@
+70268 PluColl letters, 1000 Omniglot letters (UJI point spacing 36.3) [3s]
+68711 samples kept from 79 writers; read by the fold recognizers: {'plucoll-1994': {'samples': 70268, 'strict': 0.4568, 'lenient': 0.3563, 'extremely_bad': 2526}, 'omniglot': {'samples': 1000, 'strict': 0.396, 'lenient': 0.457, 'extremely_bad': 31}}; {('plucoll-1994', 'train'): 57398, ('plucoll-1994', 'val'): 10344, ('omniglot', 'train'): 969} [175s]

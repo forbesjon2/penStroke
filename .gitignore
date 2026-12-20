@@ -1,0 +1,18 @@
+data/raw/
+.venv/
+__pycache__/
+*.pyc
+results/checkpoints/*.pt
+.DS_Store
+.pytest_cache/
+.ruff_cache/
+results/checkpoints/*.safetensors
+results/audit/*.pt
+results/audit/scores.npz
+# the 2.x data is published on Hugging Face (docs/TRAINING.md); the glyph bank's own files stay here
+data/processed/v2_*
+data/processed/words_plucoll.*
+# hf download --local-dir keeps its bookkeeping in .cache/ inside the folder
+.cache/
+release/out/
+results/viewer.html

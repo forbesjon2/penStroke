@@ -1,0 +1,50 @@
+{
+  "built": "2026-12-17",
+  "font_units": {
+    "baseline": 0,
+    "y_axis": "down",
+    "target_cap_height": 700.0
+  },
+  "samples_total": 22632,
+  "splits": {
+    "train": 84,
+    "val": 10,
+    "test": 10
+  },
+  "sources": [
+    {
+      "id": "uji-pen-characters-v2",
+      "url": "https://archive.ics.uci.edu/dataset/177/uji+pen+characters+version+2",
+      "license": "CC BY 4.0",
+      "tier": "A",
+      "kind": "online",
+      "citation": "F. Prat, M. J. Castro, D. Llorens, A. Marzal, J. M. Vilar (2008). UJI-PenChars: A Pen-Based Database with More Than 11K Isolated Handwritten Characters.",
+      "files": {
+        "ujipenchars2.txt": {
+          "sha256": "cc56f72f8477e763dd06a44746ba05a679e9232468aac93b3a7aad46a0300d61",
+          "bytes": 7125974
+        }
+      },
+      "samples": 11640
+    },
+    {
+      "id": "pendigits-orig",
+      "url": "https://archive.ics.uci.edu/dataset/81/pen+based+recognition+of+handwritten+digits",
+      "license": "CC BY 4.0",
+      "tier": "A",
+      "kind": "online",
+      "citation": "E. Alpaydin, F. Alimoglu (1998). Pen-Based Recognition of Handwritten Digits. Writer ids from each sample's .COMMENT line (30 writers in .tra, 14 in .tes).",
+      "files": {
+        "pendigits-orig.tra.Z": {
+          "sha256": "ceae25d05f1ccfed4d27ca2e5766370fb32ddd685a647567e84cf7685aa7ac8b",
+          "bytes": 1011395
+        },
+        "pendigits-orig.tes.Z": {
+          "sha256": "55ff1032e789eae273d0a4a1831dd61a2418f36ec5c0647457aa767b36d65960",
+          "bytes": 456041
+        }
+      },
+      "samples": 10992
+    }
+  ]
+}

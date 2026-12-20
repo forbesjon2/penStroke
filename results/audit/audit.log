@@ -1,0 +1,32 @@
+images in 32s: train 113460, real 22632
+fold 0: train 85094 images from 78 writers, score 5659 samples of 26
+epoch 1: loss 4.479, held-out writers 62.8% (21s)
+epoch 2: loss 1.894, held-out writers 75.3% (19s)
+epoch 3: loss 1.446, held-out writers 80.1% (19s)
+epoch 4: loss 1.273, held-out writers 81.0% (19s)
+epoch 5: loss 1.164, held-out writers 83.3% (19s)
+epoch 6: loss 1.114, held-out writers 83.1% (19s)
+fold 1: train 85095 images from 78 writers, score 5658 samples of 26
+epoch 1: loss 4.578, held-out writers 65.2% (20s)
+epoch 2: loss 1.962, held-out writers 77.4% (19s)
+epoch 3: loss 1.509, held-out writers 82.7% (19s)
+epoch 4: loss 1.324, held-out writers 81.1% (19s)
+epoch 5: loss 1.205, held-out writers 85.2% (19s)
+epoch 6: loss 1.147, held-out writers 85.3% (18s)
+fold 2: train 85097 images from 78 writers, score 5656 samples of 26
+epoch 1: loss 4.540, held-out writers 67.8% (20s)
+epoch 2: loss 1.937, held-out writers 76.5% (19s)
+epoch 3: loss 1.471, held-out writers 80.8% (19s)
+epoch 4: loss 1.287, held-out writers 83.3% (19s)
+epoch 5: loss 1.180, held-out writers 85.4% (19s)
+epoch 6: loss 1.127, held-out writers 85.4% (19s)
+fold 3: train 85094 images from 78 writers, score 5659 samples of 26
+epoch 1: loss 4.509, held-out writers 62.5% (19s)
+epoch 2: loss 1.881, held-out writers 71.2% (19s)
+epoch 3: loss 1.442, held-out writers 77.9% (19s)
+epoch 4: loss 1.263, held-out writers 79.4% (19s)
+epoch 5: loss 1.165, held-out writers 79.9% (19s)
+epoch 6: loss 1.105, held-out writers 80.8% (19s)
+out-of-fold reading of the real samples: strict 83.6%, lenient 83.8%; p(label group) quartiles [0.007, 0.107, 0.703, 0.929] (1st, 5th, 25th, 50th pct)
+extremely bad: 129 of 22632 (0.57%) {'uji-pen-characters-v2': 108, 'pendigits-orig': 21}
+wrote data/processed/excluded.json and results/audit/excluded.png

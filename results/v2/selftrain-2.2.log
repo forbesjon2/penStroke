@@ -1,0 +1,26 @@
+thresholds for 249 characters: median of the lower quartiles 0.901 [50s]
+159 train writers, 14794 writer-character pairs per round; train samples 133734, target 250000: 116266 to keep
+round 1: 14399 written and not capped, kept 6325 so far [341s]
+round 2: 14408 written and not capped, kept 12713 so far [510s]
+round 3: 14422 written and not capped, kept 19098 so far [693s]
+round 4: 14411 written and not capped, kept 25547 so far [877s]
+round 5: 14422 written and not capped, kept 31917 so far [1070s]
+round 6: 14414 written and not capped, kept 38304 so far [1247s]
+round 7: 14412 written and not capped, kept 44624 so far [1408s]
+round 8: 14402 written and not capped, kept 50870 so far [1578s]
+round 9: 14408 written and not capped, kept 57261 so far [1762s]
+round 10: 14466 written and not capped, kept 63662 so far [1971s]
+round 11: 14476 written and not capped, kept 70069 so far [2170s]
+round 12: 14371 written and not capped, kept 76499 so far [2365s]
+round 13: 14441 written and not capped, kept 82901 so far [2575s]
+round 14: 14414 written and not capped, kept 89351 so far [2765s]
+round 15: 14427 written and not capped, kept 95710 so far [2947s]
+round 16: 14378 written and not capped, kept 102016 so far [3145s]
+round 17: 14412 written and not capped, kept 108448 so far [3337s]
+round 18: 14382 written and not capped, kept 114814 so far [3516s]
+round 19: 14388 written and not capped, kept 121177 so far [3718s]
+281086 written in 19 rounds, 7233 capped, kept 116266 (44.2% of those not capped passed) [3720s]
+  core    passed  61316 of  98136 (62.5%)
+  greek   passed  12274 of  43300 (28.3%)
+  latin   passed  12659 of  37588 (33.7%)
+  math    passed  34928 of  94829 (36.8%)

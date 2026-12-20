@@ -1,0 +1,1202 @@
+{
+"rule": "out-of-fold recognizer (4 writer folds, judge design): p(label lookalike group) < 0.02 and another group >= 0.6",
+"kept_on_review": [
+{
+"writer": "tst_UPV_W30",
+"char": "!",
+"rep": "01",
+"why": "a small dot"
+},
+{
+"writer": "tst_UPV_W30",
+"char": "!",
+"rep": "02",
+"why": "a small dot"
+},
+{
+"writer": "tst_UPV_W57",
+"char": "!",
+"rep": "02",
+"why": "a small dot"
+},
+{
+"writer": "trn_UPV_W40",
+"char": "0",
+"rep": "02",
+"why": "a slashed zero"
+},
+{
+"writer": "tst_UJI_W16",
+"char": "X",
+"rep": "01",
+"why": "cursive"
+},
+{
+"writer": "tst_UJI_W16",
+"char": "x",
+"rep": "01",
+"why": "cursive"
+},
+{
+"writer": "trn_UJI_W09",
+"char": "m",
+"rep": "02",
+"why": "cursive"
+},
+{
+"writer": "tst_UJI_W16",
+"char": "m",
+"rep": "01",
+"why": "cursive"
+},
+{
+"writer": "tst_UJI_W16",
+"char": "m",
+"rep": "02",
+"why": "cursive"
+},
+{
+"writer": "trn_UJI_W09",
+"char": "n",
+"rep": "02",
+"why": "cursive"
+},
+{
+"writer": "tst_UJI_W16",
+"char": "n",
+"rep": "01",
+"why": "cursive"
+},
+{
+"writer": "tst_UJI_W16",
+"char": "n",
+"rep": "02",
+"why": "cursive"
+},
+{
+"writer": "trn_UPV_W35",
+"char": "m",
+"rep": "01",
+"why": "small"
+},
+{
+"writer": "trn_UPV_W19",
+"char": "n",
+"rep": "02",
+"why": "a plain n"
+},
+{
+"writer": "trn_UPV_W28",
+"char": "t",
+"rep": "02",
+"why": "a cross-shaped t"
+},
+{
+"writer": "trn_UPV_W23",
+"char": "t",
+"rep": "02",
+"why": "a hooked t"
+},
+{
+"writer": "trn_UPV_W43",
+"char": "t",
+"rep": "02",
+"why": "small"
+},
+{
+"writer": "tst_UJI_W14",
+"char": "Ñ",
+"rep": "02",
+"why": "the tilde as a flat stroke"
+},
+{
+"writer": "trn_UPV_W47",
+"char": "Ñ",
+"rep": "02",
+"why": "the tilde as a flat stroke"
+},
+{
+"writer": "trn_UPV_W47",
+"char": "ñ",
+"rep": "01",
+"why": "the tilde as a flat stroke"
+},
+{
+"writer": "trn_UPV_W47",
+"char": "ñ",
+"rep": "02",
+"why": "the tilde as a flat stroke"
+},
+{
+"writer": "trn_UPV_W37",
+"char": "Ó",
+"rep": "01",
+"why": "the accent high above"
+},
+{
+"writer": "trn_UPV_W41",
+"char": "Ó",
+"rep": "02",
+"why": "the accent high above"
+},
+{
+"writer": "trn_UPV_W49",
+"char": "Ó",
+"rep": "01",
+"why": "the accent high above"
+}
+],
+"n_samples": 22632,
+"excluded": [
+{
+"index": 17,
+"writer": "trn_UJI_W01",
+"char": "i",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0071,
+"read_as": "1",
+"p_read": 0.623
+},
+{
+"index": 20,
+"writer": "trn_UJI_W01",
+"char": "k",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0185,
+"read_as": "ₖ",
+"p_read": 0.95
+},
+{
+"index": 172,
+"writer": "trn_UJI_W01",
+"char": "(",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0053,
+"read_as": "∠",
+"p_read": 0.669
+},
+{
+"index": 173,
+"writer": "trn_UJI_W01",
+"char": "(",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0026,
+"read_as": "C",
+"p_read": 0.855
+},
+{
+"index": 253,
+"writer": "trn_UJI_W02",
+"char": "í",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0136,
+"read_as": "(",
+"p_read": 0.913
+},
+{
+"index": 390,
+"writer": "trn_UJI_W03",
+"char": "b",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0071,
+"read_as": "D",
+"p_read": 0.933
+},
+{
+"index": 706,
+"writer": "trn_UJI_W04",
+"char": "Í",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0015,
+"read_as": "Ι",
+"p_read": 0.75
+},
+{
+"index": 711,
+"writer": "trn_UJI_W04",
+"char": "Ú",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0081,
+"read_as": "∪",
+"p_read": 0.85
+},
+{
+"index": 907,
+"writer": "trn_UJI_W05",
+"char": "Ü",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0141,
+"read_as": "ü",
+"p_read": 0.702
+},
+{
+"index": 1156,
+"writer": "trn_UJI_W06",
+"char": "º",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0157,
+"read_as": "°",
+"p_read": 0.967
+},
+{
+"index": 1157,
+"writer": "trn_UJI_W06",
+"char": "º",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0149,
+"read_as": "°",
+"p_read": 0.975
+},
+{
+"index": 1544,
+"writer": "trn_UJI_W08",
+"char": "º",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0001,
+"read_as": "0",
+"p_read": 0.882
+},
+{
+"index": 1546,
+"writer": "trn_UJI_W08",
+"char": "ª",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0081,
+"read_as": "∞",
+"p_read": 0.812
+},
+{
+"index": 1566,
+"writer": "trn_UJI_W09",
+"char": "h",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0024,
+"read_as": "4",
+"p_read": 0.672
+},
+{
+"index": 1582,
+"writer": "trn_UJI_W09",
+"char": "o",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.014,
+"read_as": "ₒ",
+"p_read": 0.685
+},
+{
+"index": 1604,
+"writer": "trn_UJI_W09",
+"char": "z",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0034,
+"read_as": "₇",
+"p_read": 0.975
+},
+{
+"index": 1678,
+"writer": "trn_UJI_W09",
+"char": "Ó",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0001,
+"read_as": "σ",
+"p_read": 0.86
+},
+{
+"index": 2200,
+"writer": "tst_UJI_W12",
+"char": "A",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0,
+"read_as": "a",
+"p_read": 0.914
+},
+{
+"index": 2206,
+"writer": "tst_UJI_W12",
+"char": "D",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.008,
+"read_as": "b",
+"p_read": 0.667
+},
+{
+"index": 2207,
+"writer": "tst_UJI_W12",
+"char": "D",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0007,
+"read_as": "b",
+"p_read": 0.735
+},
+{
+"index": 2210,
+"writer": "tst_UJI_W12",
+"char": "F",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0013,
+"read_as": "Ē",
+"p_read": 0.704
+},
+{
+"index": 2211,
+"writer": "tst_UJI_W12",
+"char": "F",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0001,
+"read_as": "Œ",
+"p_read": 0.798
+},
+{
+"index": 2222,
+"writer": "tst_UJI_W12",
+"char": "L",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0001,
+"read_as": "d",
+"p_read": 0.714
+},
+{
+"index": 2299,
+"writer": "tst_UJI_W12",
+"char": "¡",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0025,
+"read_as": "1",
+"p_read": 0.688
+},
+{
+"index": 2686,
+"writer": "tst_UJI_W14",
+"char": "¡",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0055,
+"read_as": ";",
+"p_read": 0.794
+},
+{
+"index": 2687,
+"writer": "tst_UJI_W14",
+"char": "¡",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0128,
+"read_as": ";",
+"p_read": 0.655
+},
+{
+"index": 3031,
+"writer": "tst_UJI_W16",
+"char": "Á",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0028,
+"read_as": "đ",
+"p_read": 0.898
+},
+{
+"index": 3096,
+"writer": "tst_UJI_W16",
+"char": "º",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0028,
+"read_as": "⁰",
+"p_read": 0.976
+},
+{
+"index": 3248,
+"writer": "trn_UPV_W17",
+"char": "6",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0108,
+"read_as": "Ģ",
+"p_read": 0.687
+},
+{
+"index": 3484,
+"writer": "tst_UPV_W18",
+"char": "º",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0169,
+"read_as": "°",
+"p_read": 0.969
+},
+{
+"index": 3727,
+"writer": "trn_UPV_W20",
+"char": "t",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0015,
+"read_as": "6",
+"p_read": 0.866
+},
+{
+"index": 3860,
+"writer": "trn_UPV_W20",
+"char": ")",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0086,
+"read_as": "∣",
+"p_read": 0.933
+},
+{
+"index": 3869,
+"writer": "trn_UPV_W20",
+"char": "€",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0015,
+"read_as": "G",
+"p_read": 0.766
+},
+{
+"index": 4627,
+"writer": "tst_UPV_W24",
+"char": "¡",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0127,
+"read_as": "I",
+"p_read": 0.709
+},
+{
+"index": 4673,
+"writer": "trn_UPV_W25",
+"char": "i",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0125,
+"read_as": "¡",
+"p_read": 0.737
+},
+{
+"index": 5322,
+"writer": "trn_UPV_W28",
+"char": "J",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0008,
+"read_as": ")",
+"p_read": 0.785
+},
+{
+"index": 5411,
+"writer": "trn_UPV_W28",
+"char": "(",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0018,
+"read_as": "⁽",
+"p_read": 0.957
+},
+{
+"index": 5501,
+"writer": "trn_UPV_W29",
+"char": "B",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0058,
+"read_as": "þ",
+"p_read": 0.603
+},
+{
+"index": 5510,
+"writer": "trn_UPV_W29",
+"char": "G",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0109,
+"read_as": "6",
+"p_read": 0.767
+},
+{
+"index": 5511,
+"writer": "trn_UPV_W29",
+"char": "G",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0085,
+"read_as": "6",
+"p_read": 0.842
+},
+{
+"index": 5618,
+"writer": "trn_UPV_W29",
+"char": "º",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0087,
+"read_as": "⁰",
+"p_read": 0.919
+},
+{
+"index": 5647,
+"writer": "tst_UPV_W30",
+"char": "k",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0015,
+"read_as": "n",
+"p_read": 0.659
+},
+{
+"index": 5658,
+"writer": "tst_UPV_W30",
+"char": "p",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0002,
+"read_as": "ₙ",
+"p_read": 0.665
+},
+{
+"index": 5781,
+"writer": "tst_UPV_W30",
+"char": ",",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.019,
+"read_as": "/",
+"p_read": 0.878
+},
+{
+"index": 5788,
+"writer": "tst_UPV_W30",
+"char": "?",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0108,
+"read_as": "7",
+"p_read": 0.666
+},
+{
+"index": 5789,
+"writer": "tst_UPV_W30",
+"char": "?",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0143,
+"read_as": "Ρ",
+"p_read": 0.673
+},
+{
+"index": 5794,
+"writer": "tst_UPV_W30",
+"char": "'",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0112,
+"read_as": "1",
+"p_read": 0.739
+},
+{
+"index": 6418,
+"writer": "trn_UPV_W34",
+"char": "i",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0078,
+"read_as": "L",
+"p_read": 0.606
+},
+{
+"index": 6575,
+"writer": "trn_UPV_W34",
+"char": "(",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0145,
+"read_as": "C",
+"p_read": 0.669
+},
+{
+"index": 6806,
+"writer": "tst_UPV_W36",
+"char": "i",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0047,
+"read_as": "ᵢ",
+"p_read": 0.813
+},
+{
+"index": 6825,
+"writer": "tst_UPV_W36",
+"char": "q",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0102,
+"read_as": "¢",
+"p_read": 0.71
+},
+{
+"index": 6872,
+"writer": "tst_UPV_W36",
+"char": "I",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0009,
+"read_as": "J",
+"p_read": 0.729
+},
+{
+"index": 7002,
+"writer": "trn_UPV_W37",
+"char": "j",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0032,
+"read_as": "J",
+"p_read": 0.943
+},
+{
+"index": 7044,
+"writer": "trn_UPV_W37",
+"char": "ó",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0007,
+"read_as": "0",
+"p_read": 0.93
+},
+{
+"index": 7078,
+"writer": "trn_UPV_W37",
+"char": "Ñ",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0133,
+"read_as": "N",
+"p_read": 0.651
+},
+{
+"index": 7079,
+"writer": "trn_UPV_W37",
+"char": "Ñ",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0069,
+"read_as": "N",
+"p_read": 0.811
+},
+{
+"index": 7207,
+"writer": "trn_UPV_W38",
+"char": "ñ",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0141,
+"read_as": "ũ",
+"p_read": 0.611
+},
+{
+"index": 7820,
+"writer": "trn_UPV_W41",
+"char": "ó",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0036,
+"read_as": "Ő",
+"p_read": 0.727
+},
+{
+"index": 7971,
+"writer": "tst_UPV_W42",
+"char": "i",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0008,
+"read_as": "ⁱ",
+"p_read": 0.817
+},
+{
+"index": 8212,
+"writer": "trn_UPV_W43",
+"char": "ü",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0117,
+"read_as": "ŉ",
+"p_read": 0.646
+},
+{
+"index": 8312,
+"writer": "trn_UPV_W43",
+"char": "¡",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0012,
+"read_as": "ⱼ",
+"p_read": 0.746
+},
+{
+"index": 8587,
+"writer": "tst_UPV_W45",
+"char": "y",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0128,
+"read_as": "Y",
+"p_read": 0.801
+},
+{
+"index": 8593,
+"writer": "tst_UPV_W45",
+"char": "é",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0083,
+"read_as": "€",
+"p_read": 0.627
+},
+{
+"index": 8661,
+"writer": "tst_UPV_W45",
+"char": "Í",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0055,
+"read_as": "∣",
+"p_read": 0.613
+},
+{
+"index": 8835,
+"writer": "trn_UPV_W46",
+"char": "S",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.005,
+"read_as": "5",
+"p_read": 0.984
+},
+{
+"index": 8885,
+"writer": "trn_UPV_W46",
+"char": ",",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0001,
+"read_as": "¸",
+"p_read": 0.982
+},
+{
+"index": 8986,
+"writer": "trn_UPV_W47",
+"char": "ú",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0006,
+"read_as": "v",
+"p_read": 0.917
+},
+{
+"index": 9121,
+"writer": "tst_UPV_W48",
+"char": "b",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0111,
+"read_as": "4",
+"p_read": 0.801
+},
+{
+"index": 9126,
+"writer": "tst_UPV_W48",
+"char": "e",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0077,
+"read_as": "ₑ",
+"p_read": 0.958
+},
+{
+"index": 9136,
+"writer": "tst_UPV_W48",
+"char": "j",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0099,
+"read_as": "₁",
+"p_read": 0.744
+},
+{
+"index": 9147,
+"writer": "tst_UPV_W48",
+"char": "ñ",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0102,
+"read_as": "ũ",
+"p_read": 0.922
+},
+{
+"index": 9311,
+"writer": "tst_UPV_W48",
+"char": ">",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0016,
+"read_as": ")",
+"p_read": 0.638
+},
+{
+"index": 9716,
+"writer": "tst_UPV_W51",
+"char": "i",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0095,
+"read_as": "¡",
+"p_read": 0.884
+},
+{
+"index": 10062,
+"writer": "trn_UPV_W52",
+"char": "'",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0105,
+"read_as": "1",
+"p_read": 0.715
+},
+{
+"index": 10218,
+"writer": "trn_UPV_W53",
+"char": "Ü",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0177,
+"read_as": "∪",
+"p_read": 0.84
+},
+{
+"index": 10271,
+"writer": "trn_UPV_W53",
+"char": "€",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.003,
+"read_as": "⊗",
+"p_read": 0.736
+},
+{
+"index": 10277,
+"writer": "trn_UPV_W53",
+"char": "ª",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0034,
+"read_as": "≡",
+"p_read": 0.612
+},
+{
+"index": 10424,
+"writer": "tst_UPV_W54",
+"char": "5",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0037,
+"read_as": "S",
+"p_read": 0.797
+},
+{
+"index": 10596,
+"writer": "trn_UPV_W55",
+"char": "Á",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0141,
+"read_as": "A",
+"p_read": 0.762
+},
+{
+"index": 10992,
+"writer": "tst_UPV_W57",
+"char": "Ú",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0075,
+"read_as": "∪",
+"p_read": 0.908
+},
+{
+"index": 11464,
+"writer": "tst_UPV_W60",
+"char": "j",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0089,
+"read_as": "ⱼ",
+"p_read": 0.961
+},
+{
+"index": 11480,
+"writer": "tst_UPV_W60",
+"char": "q",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0009,
+"read_as": "₉",
+"p_read": 0.994
+},
+{
+"index": 11525,
+"writer": "tst_UPV_W60",
+"char": "G",
+"rep": "02",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0021,
+"read_as": "ģ",
+"p_read": 0.641
+},
+{
+"index": 11566,
+"writer": "tst_UPV_W60",
+"char": "Á",
+"rep": "01",
+"source": "uji-pen-characters-v2",
+"p_label": 0.0019,
+"read_as": "á",
+"p_read": 0.956
+},
+{
+"index": 12159,
+"writer": "PD_tra_W14",
+"char": "1",
+"rep": "135",
+"source": "pendigits-orig",
+"p_label": 0.0107,
+"read_as": "₁",
+"p_read": 0.633
+},
+{
+"index": 12784,
+"writer": "PD_tra_W02",
+"char": "6",
+"rep": "232",
+"source": "pendigits-orig",
+"p_label": 0.0061,
+"read_as": "₆",
+"p_read": 0.933
+},
+{
+"index": 12872,
+"writer": "PD_tra_W02",
+"char": "8",
+"rep": "230",
+"source": "pendigits-orig",
+"p_label": 0.0001,
+"read_as": "g",
+"p_read": 0.669
+},
+{
+"index": 13109,
+"writer": "PD_tra_W30",
+"char": "3",
+"rep": "079",
+"source": "pendigits-orig",
+"p_label": 0.0005,
+"read_as": "2",
+"p_read": 0.986
+},
+{
+"index": 13569,
+"writer": "PD_tra_W14",
+"char": "0",
+"rep": "207",
+"source": "pendigits-orig",
+"p_label": 0.0058,
+"read_as": "ŏ",
+"p_read": 0.715
+},
+{
+"index": 13602,
+"writer": "PD_tra_W08",
+"char": "1",
+"rep": "075",
+"source": "pendigits-orig",
+"p_label": 0.0118,
+"read_as": "⊥",
+"p_read": 0.975
+},
+{
+"index": 13978,
+"writer": "PD_tra_W14",
+"char": "5",
+"rep": "133",
+"source": "pendigits-orig",
+"p_label": 0.0016,
+"read_as": "₅",
+"p_read": 0.683
+},
+{
+"index": 14216,
+"writer": "PD_tra_W10",
+"char": "1",
+"rep": "199",
+"source": "pendigits-orig",
+"p_label": 0.0143,
+"read_as": "¹",
+"p_read": 0.893
+},
+{
+"index": 14268,
+"writer": "PD_tra_W06",
+"char": "3",
+"rep": "204",
+"source": "pendigits-orig",
+"p_label": 0.0129,
+"read_as": "2",
+"p_read": 0.791
+},
+{
+"index": 16032,
+"writer": "PD_tra_W14",
+"char": "5",
+"rep": "139",
+"source": "pendigits-orig",
+"p_label": 0.0066,
+"read_as": "₅",
+"p_read": 0.927
+},
+{
+"index": 16847,
+"writer": "PD_tra_W24",
+"char": "6",
+"rep": "168",
+"source": "pendigits-orig",
+"p_label": 0.0,
+"read_as": "5",
+"p_read": 0.99
+},
+{
+"index": 17664,
+"writer": "PD_tra_W12",
+"char": "5",
+"rep": "052",
+"source": "pendigits-orig",
+"p_label": 0.0052,
+"read_as": "S",
+"p_read": 0.656
+},
+{
+"index": 17665,
+"writer": "PD_tra_W02",
+"char": "3",
+"rep": "209",
+"source": "pendigits-orig",
+"p_label": 0.0045,
+"read_as": "₃",
+"p_read": 0.696
+},
+{
+"index": 17791,
+"writer": "PD_tra_W14",
+"char": "2",
+"rep": "134",
+"source": "pendigits-orig",
+"p_label": 0.0029,
+"read_as": "₂",
+"p_read": 0.981
+},
+{
+"index": 18888,
+"writer": "PD_tra_W15",
+"char": "9",
+"rep": "244",
+"source": "pendigits-orig",
+"p_label": 0.0029,
+"read_as": "₉",
+"p_read": 0.827
+},
+{
+"index": 19183,
+"writer": "PD_tes_W10",
+"char": "8",
+"rep": "034",
+"source": "pendigits-orig",
+"p_label": 0.0116,
+"read_as": "F",
+"p_read": 0.705
+},
+{
+"index": 21228,
+"writer": "PD_tes_W13",
+"char": "4",
+"rep": "055",
+"source": "pendigits-orig",
+"p_label": 0.0193,
+"read_as": "⁽",
+"p_read": 0.751
+},
+{
+"index": 21348,
+"writer": "PD_tes_W04",
+"char": "2",
+"rep": "134",
+"source": "pendigits-orig",
+"p_label": 0.0037,
+"read_as": "²",
+"p_read": 0.906
+},
+{
+"index": 21451,
+"writer": "PD_tes_W13",
+"char": "3",
+"rep": "147",
+"source": "pendigits-orig",
+"p_label": 0.0126,
+"read_as": ")",
+"p_read": 0.916
+},
+{
+"index": 21762,
+"writer": "PD_tes_W13",
+"char": "3",
+"rep": "143",
+"source": "pendigits-orig",
+"p_label": 0.0026,
+"read_as": ")",
+"p_read": 0.857
+},
+{
+"index": 21868,
+"writer": "PD_tes_W13",
+"char": "9",
+"rep": "169",
+"source": "pendigits-orig",
+"p_label": 0.0131,
+"read_as": "⁹",
+"p_read": 0.971
+}
+]
+}
