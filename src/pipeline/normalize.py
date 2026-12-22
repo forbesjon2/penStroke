@@ -110,7 +110,7 @@ def vertex_curvature(p: np.ndarray, seg_len: np.ndarray) -> np.ndarray:
     return dang / np.maximum(seg_len[:-1] + seg_len[1:], 1e-6)
 
 
-def _curvature_factor(samples, bin_c, prof) -> tuple[float, float]:
+def _curvature_factor(samples, prof) -> tuple[float, float]:
     """Fit v = prof(s) * (1 - k * kappa_tilde): corner slowdown via regression.
 
     Collects (kappa_tilde, v_emp/prof) over all real-timing stroke segments and
@@ -161,7 +161,7 @@ def _curvature_factor(samples, bin_c, prof) -> tuple[float, float]:
 def fit_speed_model(samples) -> dict:
     """Fit the speed model on real-timing samples; returns serialisable params."""
     bin_c, prof = _speed_profile(samples)
-    k, k_mean = _curvature_factor(samples, bin_c, prof)
+    k, k_mean = _curvature_factor(samples, prof)
     return {
         "bins": bin_c.tolist(),
         "profile": prof.tolist(),

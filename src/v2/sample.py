@@ -43,9 +43,15 @@ BIAS = 2.0              # mixture bias at neatness 1 (Graves 2013); neatness 0 s
 PEN_TEMP = (1.0, 0.7)   # pen-state temperature at neatness 0 and 1
 
 
+def is_quantized_copy(path: str) -> bool:
+    """A smaller copy src/quantize.py wrote (hws-v2.4-medium-int8-final.safetensors, ...)."""
+    return re.search(r"-int\d+-(final|last)\.", os.path.basename(path)) is not None
+
+
 def latest_checkpoint() -> str:
     """The newest v2 final checkpoint by version number (not by string order): a training
-    checkpoint (.pt) or a released one (.safetensors)."""
+    checkpoint (.pt) or a released one (.safetensors); of one version, the full-precision model
+    before its quantized copies."""
     def ver(p):
         return tuple(int(x) for x in re.match(r"hws-v([\d.]+)", os.path.basename(p)).group(1).strip(".").split("."))
     cks = glob.glob(os.path.join(CKPT_DIR, "hws-v2.*-final.pt")) + \
@@ -53,7 +59,7 @@ def latest_checkpoint() -> str:
     if not cks:
         raise FileNotFoundError("no v2 checkpoint (results/checkpoints/hws-v2.*-final.pt or .safetensors); "
                                 "download one (README) or train one with src.v2.train")
-    return max(cks, key=lambda p: (ver(p), p.endswith(".pt")))
+    return max(cks, key=lambda p: (ver(p), not is_quantized_copy(p), p.endswith(".pt"), "large" in os.path.basename(p)))
 
 
 class V2Writer:

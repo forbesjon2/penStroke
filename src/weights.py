@@ -4,7 +4,8 @@ No pickle, so loading one runs no code; no optimizer or random state, so it is a
 
     python -m src.weights results/checkpoints/hws-v2.3-large-final.pt out/hws-v2.3-large-final.safetensors
 
-Every loader here goes through load(), which takes either kind. A path ending in .pt that doesn't
+Every loader here goes through load(), which takes either kind, and the quantized copies
+src/quantize.py writes (expanded back to float32). A path ending in .pt that doesn't
 exist is looked for as .safetensors next to it, so code that names results/checkpoints/x.pt works
 the same with the released x.safetensors in its place.
 """
@@ -38,9 +39,13 @@ def load(path: str, device: str = "cpu") -> dict:
     if path.endswith(".safetensors"):
         from safetensors import safe_open
         with safe_open(path, framework="pt", device="cpu") as f:
-            meta = json.loads(f.metadata()["checkpoint"])
-            state = {k: f.get_tensor(k).to(device) for k in f.keys()}  # noqa: SIM118 (not a dict)
-        return {"model": state, **meta}
+            metadata = f.metadata()
+            tensors = {k: f.get_tensor(k) for k in f.keys()}  # noqa: SIM118 (not a dict)
+        if "quantization" in metadata:          # a smaller copy (src/quantize.py): back to float32
+            from src.quantize import dequantize_state
+            tensors = dequantize_state(tensors, json.loads(metadata["quantization"]))
+        meta = json.loads(metadata["checkpoint"])
+        return {"model": {k: v.to(device) for k, v in tensors.items()}, **meta}
     return torch.load(path, map_location=device, weights_only=False)
 
 

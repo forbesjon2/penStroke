@@ -516,7 +516,7 @@ class SymbolBuilder:
             ix0, _iy0, ix1, _iy1 = bbox(inner)
             return ring + moved(inner, (rx0 + rx1) / 2 - (ix0 + ix1) / 2, 0)
         if tag == "<compat>" and len(parts) == 2 and parts[0] == " " and unicodedata.combining(parts[1]):
-            return self.spacing_mark(parts[1], k)
+            return self.spacing_mark(parts[1])
         if tag in ("<compat>", "<noBreak>", "<narrow>", "<wide>", "<small>") and " " not in parts:
             return self.row(parts, k) if len(parts) > 1 else self.glyph(parts[0], k)
         raise CannotBuild(f"no recipe for {ch!r} ({tag})")
@@ -554,7 +554,7 @@ class SymbolBuilder:
             extra = self.line((x0 + 0.16 * w, y0 + 0.02 * h), (x0 + 0.16 * w, y1 - 0.02 * h), k)
         return S + [extra]
 
-    def spacing_mark(self, m: str, k: int = 0):
+    def spacing_mark(self, m: str):
         """An accent on its own (´ ¨ ¯ ¸ ...), placed as it would sit over a lowercase letter."""
         box = [np.array([[0.0, -self.xh * self.cap], [0.22 * self.cap, 0.0]])]
         S = self.add_marks(box, [m], "x")
@@ -567,7 +567,7 @@ class SymbolBuilder:
         if ch in SPACING_MARKS:
             mark = {v: kk for kk, v in {**ABOVE, **BELOW}.items() if kk not in BELOW or v in ("cedilla", "ogonek")}
             m = {"cedilla": "̧", "ogonek": "̨"}.get(SPACING_MARKS[ch]) or mark[SPACING_MARKS[ch]]
-            return self.spacing_mark(m, k)
+            return self.spacing_mark(m)
         if ch in DASHES:
             w = DASHES[ch]
             return [L((0, A), (w, A), k)]

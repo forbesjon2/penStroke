@@ -171,7 +171,7 @@ def assign(word: str, rows: np.ndarray, labels) -> tuple[np.ndarray | None, str]
     return owner, ""
 
 
-def build_run(word: str, rows: np.ndarray, owner: np.ndarray):
+def build_run(rows: np.ndarray, owner: np.ndarray):
     """Pieces in text order -> pts (tablet units, y down), letter per point, piece ids, times, and
     per point whether its piece is a whole pen-down stroke (not cut out of a joined one)."""
     down = rows[:, 2] > 0
@@ -290,7 +290,7 @@ def main() -> None:
         if owner is None:
             why[reason] += 1
             continue
-        pts, cop, sid, t, whole = build_run(word, rows, owner)
+        pts, cop, sid, t, whole = build_run(rows, owner)
         fit = baseline_fit(pts, cop, word)
         if fit is None:
             why["no baseline letters"] += 1

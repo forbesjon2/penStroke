@@ -95,7 +95,7 @@ def score(kind: str, ckpt: str | None, chars: list[str], writers=None, seeds=(0,
         batch = [([np.asarray(s)[:, :2] for s in S], cap) for _, S, _ in good]
         preds = judge.recognize(batch)
         preds_b = broad.recognize(batch) if broad and batch else [None] * len(good)
-        for (c, S, stopped), p, pb in zip(good, preds, preds_b):
+        for (c, _, stopped), p, pb in zip(good, preds, preds_b):
             r = {"writer": w, "char": c, "pred": p, "stopped": bool(stopped),
                  "strict": stopped and p == c,
                  "lenient": stopped and lenient_group(p) == lenient_group(c)}

@@ -558,7 +558,7 @@ def build(data: str = SRC, out_npz: str = OUT_NPZ, out_json: str = OUT_JSON, dev
                   "kept_placed": sum(s["keep"] and s["form"] == 1 for s in mine),
                   "read_as": dict(collections.Counter(s["read_as"] for s in mine if not s["keep"]).most_common(3))}
     if sheet:
-        draw_sheet(samples, keep_p, SHEET)
+        draw_sheet(samples, SHEET)
     kept = [s for s in samples if s["keep"]]
     N = len(kept)
     P = np.zeros((N, D.MAX_POINTS, 2), np.float32)
@@ -612,7 +612,7 @@ def reading(ens, imgs: np.ndarray, labels: list[str]):
     return own, near, [ens.classes[k] for k in P.argmax(1)]
 
 
-def draw_sheet(samples: list[dict], keep_p: float, path: str, per: int = 5, seed: int = 0) -> str:
+def draw_sheet(samples: list[dict], path: str, per: int = 5, seed: int = 0) -> str:
     """Per character: a few kept (dark) and dropped (red) samples, with the OCR's p."""
     import matplotlib
     matplotlib.use("Agg")

@@ -92,3 +92,18 @@ def test_excluded_samples_are_out_of_every_lookup(tmp_path):
     assert i not in cut.index[("trn_UJI_W01", "a")] and len(cut.meta) == len(full.meta)
     assert i in GlyphBank(str(tmp_path), exclude=False).index[("trn_UJI_W01", "a")]
     shutil.rmtree(tmp_path)
+
+
+def test_showcase_stacks_lines_below_and_after_each_other(tmp_path):
+    from src.eval.render import animate
+    from src.eval.showcase import stack_lines
+    first = {"strokes": [[[0, 0, 0.0], [10, -50, 1.0]]], "baseline": 0.0}
+    second = {"strokes": [[[0, 0, 0.0], [5, -40, 0.5]], [[20, 0, 0.8], [20, -40, 1.2]]], "baseline": 0.0}
+    run = stack_lines([first, second], line_pitch=100.0, pause_seconds=0.25)
+    assert run["baselines"] == [0.0, 100.0]
+    assert run["strokes"][1][0] == [0, 100.0, 1.25]
+    assert run["strokes"][2][1] == [20, 60.0, 2.45]
+    times = [point[2] for stroke in run["strokes"] for point in stroke]
+    assert times == sorted(times)
+    path = animate(run, str(tmp_path / "lines.gif"), fps=10)
+    assert os.path.getsize(path) > 0

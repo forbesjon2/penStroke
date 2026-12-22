@@ -16,3 +16,5 @@ data/processed/words_plucoll.*
 .cache/
 release/out/
 results/viewer.html
+# local working notes on long runs
+STATUS.md

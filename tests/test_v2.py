@@ -385,3 +385,36 @@ def test_released_weights_write_the_same(tiny_ckpt, tmp_path):
     a = V2Writer(tiny_ckpt).write_chars(["a", "b", "1"], WRITER, seed=1, neatness=0.5)
     b = V2Writer(str(rel / "hws-v2.99-final.pt")).write_chars(["a", "b", "1"], WRITER, seed=1, neatness=0.5)
     assert [[np.asarray(s).tolist() for s in S] for S, _ in a] == [[np.asarray(s).tolist() for s in S] for S, _ in b]
+
+
+@pytest.mark.parametrize("bits", [8, 4])
+def test_quantized_state_round_trips_within_half_a_step(bits):
+    from src import quantize
+    generator = torch.Generator().manual_seed(0)
+    state = {"layer.weight": torch.randn(40, 259, generator=generator),       # columns not a multiple of 32
+             "narrow.weight": torch.randn(16, 3, generator=generator),        # fewer, and odd, columns
+             "layer.bias": torch.randn(40, generator=generator)}
+    tensors, record = quantize.quantize_state(state, bits)
+    restored = quantize.dequantize_state(tensors, record)
+    assert set(restored) == set(state) and torch.equal(restored["layer.bias"], state["layer.bias"])
+    levels = 127 if bits == 8 else 7
+    for name in ("layer.weight", "narrow.weight"):
+        assert restored[name].shape == state[name].shape
+        largest_step = state[name].abs().max() / levels
+        assert (restored[name] - state[name]).abs().max() <= largest_step / 2 * 1.01
+
+
+def test_quantized_copy_loads_writes_and_is_not_the_default(tiny_ckpt, tmp_path, monkeypatch):
+    from src import quantize, weights
+    from src.v2 import sample as SM
+    released = tmp_path / "released"
+    released.mkdir()
+    weights.export(tiny_ckpt, str(released / "hws-v2.99-large-final.safetensors"))
+    copy_path = str(released / "hws-v2.99-small-int4-final.safetensors")
+    quantize.write_quantized_copy(tiny_ckpt, copy_path, 4)
+    assert os.path.getsize(copy_path) < os.path.getsize(released / "hws-v2.99-large-final.safetensors") / 3
+    written = SM.V2Writer(copy_path).write_chars(["a", "b"], WRITER, seed=0, neatness=0.5)
+    assert all(info["points"] > 0 for _, info in written)
+    monkeypatch.setattr(SM, "CKPT_DIR", str(released))
+    assert SM.latest_checkpoint().endswith("hws-v2.99-large-final.safetensors")
+    assert SM.is_quantized_copy(copy_path) and not SM.is_quantized_copy(SM.latest_checkpoint())

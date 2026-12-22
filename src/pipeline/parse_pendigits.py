@@ -20,7 +20,6 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 
-SOURCE = "pendigits-orig"
 DT_SECONDS = 0.1  # .DT 100 -> 100 ms per point
 
 _SEG_RE = re.compile(r'^\.SEGMENT\s+DIGIT\s+(\S+)\s+\?\s+"(\d)"\s*$')

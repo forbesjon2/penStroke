@@ -1,1 +1,1 @@
-from src.eval.render import animate, render_runs  # noqa: F401
+from src.eval.render import animate, animated_svg, render_runs  # noqa: F401

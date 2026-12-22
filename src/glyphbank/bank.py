@@ -129,7 +129,7 @@ class GlyphBank:
         key = ("step", writer)
         if key not in self._metrics_cache:
             d = []
-            for (w, ch), idxs in self.index.items():
+            for (w, _), idxs in self.index.items():
                 if w != writer:
                     continue
                 for i in idxs[:1]:

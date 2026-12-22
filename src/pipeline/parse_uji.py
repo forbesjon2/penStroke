@@ -13,8 +13,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-SOURCE = "uji-pen-characters-v2"
-
 _WORD_RE = re.compile(r"^WORD (\S+) (\S+)\s*$")
 _NUMSTROKES_RE = re.compile(r"^NUMSTROKES (\d+)\s*$")
 _POINTS_RE = re.compile(r"^POINTS (\d+) # (.*)$")

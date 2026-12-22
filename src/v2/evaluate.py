@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import time
 
 import numpy as np
@@ -114,7 +115,7 @@ def math_score(source: str, ckpt: str | None, writers, seeds=(0,), neatness=0.9,
         written = pool.map(_math_one, jobs)
     reads, checks = [], []
     for w, rows in written:
-        for e, sd, items, cap in rows:
+        for e, _, items, cap in rows:
             # a character drawn smaller or off the line (script, fraction) is read in its own frame
             chars = [(lab, S, sc, base) for lab, S, sc, base, _ in items if lab in known and lab != "√"]
             preds = judge.recognize([([(s - np.array([0.0, base])) / sc for s in S], cap) for _, S, sc, base in chars]) if chars else []
@@ -188,7 +189,7 @@ def main():
     t0 = time.time()
     writers = legibility.writers_of(args.split)
     seeds = [int(s) for s in args.seeds.split(",")]
-    name = os.path.basename(args.ckpt).replace("-final.pt", "").replace(".pt", "")
+    name = re.sub(r"(-final)?\.(pt|safetensors)$", "", os.path.basename(args.ckpt))
     os.makedirs(OUT, exist_ok=True)
     out_path = os.path.join(OUT, f"{name}-{args.split}.json")
     bank_path = os.path.join(OUT, f"glyphbank-{args.split}.json")
