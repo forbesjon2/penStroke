@@ -7,9 +7,6 @@ of 104 real writers from open datasets.
 
 ![v2.3-large writing digits, letters, Greek and math operators, stroke by stroke](results/v2/penstroke-v2.3.gif)
 
-**Try it in your browser:** [the Penstroke demo](https://huggingface.co/spaces/forbesjon2/penstroke).
-Type text or math, pick a writer and watch it written.
-
 There are two ways to write (the `backend` argument):
 
 - **Glyph bank** (default): each writer's own recorded characters, no ML. It builds about 880 more

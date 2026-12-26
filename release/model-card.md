@@ -21,9 +21,6 @@ Unicode (`x² ≤ π`, `∀ε ∃δ`) or a LaTeX subset (`\frac`, `\sqrt[n]{}`, 
 
 ![v2.3-large writing digits, letters, Greek and math operators, stroke by stroke](media/penstroke-v2.3.gif)
 
-**Try it:** [the Penstroke demo](https://huggingface.co/spaces/forbesjon2/penstroke). Type text or
-math, pick a writer and watch it written.
-
 It is trained only on openly licensed data (CC BY 4.0 and MIT; see "Data" below), so the
 weights can be used commercially with attribution. Code:
 [github.com/forbesjon2/penStroke](https://github.com/forbesjon2/penStroke).
