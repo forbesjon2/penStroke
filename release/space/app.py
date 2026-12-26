@@ -130,7 +130,7 @@ with gr.Blocks(title="Penstroke: handwriting as pen strokes") as demo:
                 writer_box = gr.Dropdown(list_writer_choices(), value=DEFAULT_WRITER, label="Writer")
                 model_box = gr.Dropdown([*MODEL_PATHS, GLYPH_BANK], value=next(iter(MODEL_PATHS)), label="Model")
             with gr.Row():
-                neatness_box = gr.Slider(0, 1, value=0.7, step=0.05, label="Neatness (variety ↔ tidiness)")
+                neatness_box = gr.Slider(0, 1, value=0.9, step=0.05, label="Neatness (variety ↔ tidiness)")
                 seed_box = gr.Number(value=0, precision=0, label="Seed")
                 speed_box = gr.Slider(0.5, 4, value=2, step=0.5, label="Playback speed (1 = the pen's own)")
             write_button = gr.Button("Write", variant="primary")

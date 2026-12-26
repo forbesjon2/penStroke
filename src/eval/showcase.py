@@ -15,11 +15,12 @@ from src.write_options import WriteOptions
 SHOWCASE_LINES = (
     "0 1 2 3 4 5 6 7 8 9",
     "a b c d e f g h A B C D E",
-    "α β γ θ λ π σ Σ ∫ √ ∞",
+    "α β γ θ λ π σ Σ ∫ ∞ √x",        # a root covers what follows it: √x, not a bare √
     "+ − × ÷ = ≤ ≥ ≠ ≈ → ∂",
 )
 LINE_PITCH_IN_CAP_HEIGHTS = 1.9
 PAUSE_BETWEEN_LINES_SECONDS = 0.3
+NEATNESS = 0.9                       # as the legibility scores are measured (src/v2/evaluate.py)
 
 
 def stack_lines(line_runs: list[dict], line_pitch: float, pause_seconds: float) -> dict:
@@ -48,11 +49,13 @@ def main() -> None:
     parser.add_argument("--checkpoint", default=None, help="model file (default: the newest full model)")
     parser.add_argument("--style", default="trn_UJI_W01", help="the writer")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--neatness", type=float, default=NEATNESS, help="0 (sloppy) to 1 (neat)")
     # the speed model is fitted to Pendigits' recorded 0.1 s a point, about 13 times slower than
     # PluColl's 100 Hz pen: 10 plays at about a real hand's pace
     parser.add_argument("--speed", type=float, default=10.0, help="playback speed (1 = the modelled pen's)")
     args = parser.parse_args()
-    options = WriteOptions(style=args.style, seed=args.seed, backend="v2", checkpoint=args.checkpoint)
+    options = WriteOptions(style=args.style, seed=args.seed, neatness=args.neatness, backend="v2",
+                           checkpoint=args.checkpoint)
     run = write_showcase(SHOWCASE_LINES, options)
     print(save_gif(run, args.out, AnimationSettings(speed=args.speed)))
 
