@@ -55,7 +55,7 @@ def get_char_kind(char: str) -> str:
 def is_focus_char(char: str, legibility: dict, focus_below: float) -> bool:
     """Written by the model itself and read under focus_below by the judge or the broad reader."""
     return (min(legibility["lenient"], legibility.get("lenient_broad", 1.0)) < focus_below
-            and not cs2.is_composed_by_layout(char) and char != "√")
+            and not cs2.is_composed_by_layout(char) and not cs2.is_assembled_by_layout(char))
 
 
 def build_need_rows(data_path: str, evaluation: dict, focus_below: float) -> list[dict]:

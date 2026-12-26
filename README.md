@@ -121,8 +121,9 @@ It builds about 880 more characters for that same writer (`src/glyphbank/symbols
 Built characters are timed with a speed model fitted to real pen timing.
 
 The model writes 249 characters itself (`src/v2/charset.py`). Layout composes the rest:
-superscripts and subscripts, vulgar fractions, accented letters and look-alikes. Rare Latin
-letters of other orthographies (ł ð þ ...) are not in its set.
+superscripts and subscripts, vulgar fractions, accented letters and look-alikes. It also builds ×
+from the model's letter x and ÷ from its − and two dots, which come out right more often than the
+model's own × and ÷. Rare Latin letters of other orthographies (ł ð þ ...) are not in its set.
 
 Both `"v2"` backends also take a LaTeX subset: `\frac`, `\sqrt[n]{}`, `^`, `_`, `\overline`,
 `\underline` and symbol commands.

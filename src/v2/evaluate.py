@@ -54,8 +54,9 @@ def write_singles(job: WritingJob) -> list[tuple]:
     settings = job.settings
     source = get_source("model", settings.checkpoint)
     chars = [char for char in job.items if not cs2.is_removed(char)]           # not in the 2.x set: not scored
-    direct = [char for char in chars if source.can_write(char) and not cs2.is_composed_by_layout(char) and char != "√"]
-    via_layout = [char for char in chars if char not in direct and (cs2.is_composed_by_layout(char) or char == "√")]
+    is_by_layout = {char: cs2.is_composed_by_layout(char) or cs2.is_assembled_by_layout(char) for char in chars}
+    direct = [char for char in chars if source.can_write(char) and not is_by_layout[char]]
+    via_layout = [char for char in chars if char not in direct and is_by_layout[char]]
     written = []
     for seed in settings.seeds:
         results = source.write_chars(direct, SamplingRequest(job.writer, seed, settings.neatness, tag="singles"))

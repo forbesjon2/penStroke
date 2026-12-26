@@ -89,7 +89,9 @@ safetensors only (no pickle). `src/weights.py` in the code loads them.
   corners), not from the model.
 - Layout places characters with a spacing rule and draws spanning strokes to the measured width of
   what they cover, with a slight hand wobble. Superscripts, subscripts, vulgar fractions, accented
-  letters and look-alikes (Greek Χ = X) are composed by layout from the model's characters.
+  letters and look-alikes (Greek Χ = X) are composed by layout from the model's characters. × is
+  the model's own letter x on the math axis, and ÷ its − with two of its dots: the model's own ×
+  and ÷ (learned only from built samples) came out wrong too often.
 
 ## Results
 

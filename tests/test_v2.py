@@ -348,6 +348,37 @@ def test_layout_places_accents_on_the_model_base(tiny_checkpoint):
     assert body[:, 0].min() - margin < accent[:, 0].mean() < body[:, 0].max() + margin
 
 
+def test_layout_assembles_divide_from_the_minus_and_dots():
+    asked = []
+    glyphs = {"−": [np.array([[0.0, -300.0], [200.0, -300.0]])], ".": [np.array([[0.0, 0.0], [6.0, 4.0]])]}
+
+    def next_glyph(char):
+        asked.append(char)
+        return glyphs[char]
+    strokes = layout.Layout(bank_options(), next_glyph, is_composing=True).get_char_strokes("÷")
+    assert asked == ["−", ".", "."] and len(strokes) == 3
+    bar, top_dot, bottom_dot = strokes
+    for dot, side in ((top_dot, -1), (bottom_dot, 1)):
+        center = (dot.min(0) + dot.max(0)) / 2
+        assert center[0] == pytest.approx(100.0)                                   # over the bar's middle
+        assert side * (center[1] - bar[:, 1].mean()) > 0.15 * get_bank().measure_style(WRITER).cap_height
+
+
+def test_layout_assembles_times_from_the_letter_x():
+    asked = []
+
+    def next_glyph(char):
+        asked.append(char)
+        return [np.array([[0.0, -400.0], [300.0, 0.0]]), np.array([[300.0, -400.0], [0.0, 0.0]])]
+    composer = layout.Layout(bank_options(), next_glyph, is_composing=True)
+    strokes = composer.get_char_strokes("×")
+    points = np.concatenate(strokes)
+    assert asked == ["x"] and len(strokes) == 2
+    assert np.ptp(points[:, 1]) == pytest.approx(layout.TIMES_HEIGHT * composer.cap_height)
+    assert points[:, 1].mean() == pytest.approx(-layout.AXIS * composer.cap_height)    # on the math axis
+    assert points[:, 0].min() == pytest.approx(0.0)
+
+
 def test_derive_transforms_keep_the_usual_direction():
     from src.v2.derive import apply_transforms
     v_shape = np.array([[0, 0], [50, 100], [100, 0]], float)       # a V, drawn left to right

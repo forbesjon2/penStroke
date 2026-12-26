@@ -84,6 +84,17 @@ def is_composed_by_layout(char: str) -> bool:
             or char in WRITTEN_AS or get_accent_parts(char) is not None)
 
 
+# In the model's vocabulary, but layout puts them together from the model's parts: √ gets its bar,
+# ÷ is the model's "−" with its "." above and below, and × its letter "x" on the math axis, as
+# the glyph bank builds them (v2.3 saw only built × and ÷, and often wrote ÷'s dots as squiggles
+# and × as a λ).
+ASSEMBLED_BY_LAYOUT = frozenset("√÷×")
+
+
+def is_assembled_by_layout(char: str) -> bool:
+    return char in ASSEMBLED_BY_LAYOUT
+
+
 def list_model_chars() -> list[str]:
     """The model's vocabulary (before dropping what no train writer can write)."""
     return [char for char in base.list_all_chars() if not is_composed_by_layout(char) and not is_removed(char)]

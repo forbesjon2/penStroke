@@ -68,6 +68,8 @@ ROOT_GAP = 0.1                        # root bar above the radicand's ink
 ROOT_PAD = 0.07                       # root bar past the radicand's right edge
 ROOT_CLEARANCE = 0.06                 # between the check mark and the radicand
 ROOT_INDEX_SCALE = 0.5
+DIVIDE_DOT_GAP = 0.22                 # ÷: each dot's centre from the bar (the glyph bank's recipe)
+TIMES_HEIGHT = 0.44                   # ×: the letter x's height on the math axis (the glyph bank's recipe)
 OVERLINE_GAP = 0.1                    # overline above the ink
 OVERLINE_PAD = 0.03
 UNDERLINE_GAP = 0.12
@@ -483,6 +485,10 @@ class Layout:
         if not self.is_composing:
             return self.next_glyph(char)
         char = cs2.WRITTEN_AS.get(char, char)
+        if char == "÷":
+            return self.assemble_divide()
+        if char == "×":
+            return self.assemble_times()
         parts = cs2.get_accent_parts(char)
         if parts is None or cs2.is_removed(char):
             return self.next_glyph(char)
@@ -502,6 +508,35 @@ class Layout:
             return builder.add_accents(base_strokes, list(marks), base)
         except symbols.UnbuildableCharacterError as error:
             raise ValueError(f"cannot place the accents of {char!r}: {error.args[0]}") from None
+
+    def assemble_divide(self) -> list:
+        """÷ as the source's own "−" with its "." centred above and below the bar's middle."""
+        bar = [np.asarray(stroke, float) for stroke in self.next_glyph("−") if len(stroke)]
+        dots = [[np.asarray(stroke, float) for stroke in self.next_glyph(".") if len(stroke)] for _ in range(2)]
+        if not bar or not all(dots):
+            return bar + [stroke for dot in dots for stroke in dot]
+        bar_points = np.concatenate(bar)
+        middle = np.array([(bar_points[:, 0].min() + bar_points[:, 0].max()) / 2, bar_points[:, 1].mean()])
+        gap = DIVIDE_DOT_GAP * self.cap_height
+        placed = list(bar)
+        for dot, offset in zip(dots, (-gap, gap)):              # y down: above the bar, then below
+            dot_points = np.concatenate(dot)
+            dot_center = (dot_points.min(0) + dot_points.max(0)) / 2
+            placed += [stroke - dot_center + middle + np.array([0.0, offset]) for stroke in dot]
+        return placed
+
+    def assemble_times(self) -> list:
+        """× as the source's own letter "x", scaled to TIMES_HEIGHT and centred on the math axis."""
+        strokes = [np.asarray(stroke, float) for stroke in self.next_glyph("x") if len(stroke)]
+        if not strokes:
+            return strokes
+        points = np.concatenate(strokes)
+        left, top = points.min(0)
+        bottom = points[:, 1].max()
+        factor = TIMES_HEIGHT * self.cap_height / max(bottom - top, 1e-6)
+        axis_y = -AXIS * self.cap_height
+        return [np.column_stack([(stroke[:, 0] - left) * factor, (stroke[:, 1] - (top + bottom) / 2) * factor + axis_y])
+                for stroke in strokes]
 
     def place_char(self, char: str, scale: float) -> Box:
         strokes = self.get_char_strokes(char)
