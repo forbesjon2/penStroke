@@ -7,10 +7,10 @@ line after another, in one writer's hand.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
 
-from src.eval.render import animate
+from src.eval.render import AnimationSettings, save_gif
 from src.hws import write
+from src.write_options import WriteOptions
 
 SHOWCASE_LINES = (
     "0 1 2 3 4 5 6 7 8 9",
@@ -20,14 +20,6 @@ SHOWCASE_LINES = (
 )
 LINE_PITCH_IN_CAP_HEIGHTS = 1.9
 PAUSE_BETWEEN_LINES_SECONDS = 0.3
-
-
-@dataclass(frozen=True)
-class ShowcaseSettings:
-    checkpoint: str | None = None
-    style: str = "trn_UJI_W01"
-    seed: int = 0
-    neatness: float = 0.5
 
 
 def stack_lines(line_runs: list[dict], line_pitch: float, pause_seconds: float) -> dict:
@@ -43,10 +35,9 @@ def stack_lines(line_runs: list[dict], line_pitch: float, pause_seconds: float) 
     return {"strokes": strokes, "baseline": baselines[0], "baselines": baselines}
 
 
-def write_showcase(lines: tuple[str, ...], settings: ShowcaseSettings) -> dict:
-    """Write each line with the model and stack the lines into one run."""
-    line_runs = [write(line, style=settings.style, seed=settings.seed, neatness=settings.neatness,
-                       backend="v2", checkpoint=settings.checkpoint) for line in lines]
+def write_showcase(lines: tuple[str, ...], options: WriteOptions) -> dict:
+    """Write each line with the options and stack the lines into one run."""
+    line_runs = [write(line, options) for line in lines]
     cap_height = max(run["cap_height"] for run in line_runs)
     return stack_lines(line_runs, LINE_PITCH_IN_CAP_HEIGHTS * cap_height, PAUSE_BETWEEN_LINES_SECONDS)
 
@@ -61,8 +52,9 @@ def main() -> None:
     # PluColl's 100 Hz pen: 10 plays at about a real hand's pace
     parser.add_argument("--speed", type=float, default=10.0, help="playback speed (1 = the modelled pen's)")
     args = parser.parse_args()
-    run = write_showcase(SHOWCASE_LINES, ShowcaseSettings(args.checkpoint, args.style, args.seed))
-    print(animate(run, args.out, speed=args.speed))
+    options = WriteOptions(style=args.style, seed=args.seed, backend="v2", checkpoint=args.checkpoint)
+    run = write_showcase(SHOWCASE_LINES, options)
+    print(save_gif(run, args.out, AnimationSettings(speed=args.speed)))
 
 
 if __name__ == "__main__":

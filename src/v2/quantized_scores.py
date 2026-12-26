@@ -26,56 +26,45 @@ import json
 import os
 import re
 
-from src.v2 import data as D
-
-OUT = os.path.join(D.ROOT, "results", "v2")
+from src.paths import V2_RESULTS_DIR
 
 
-def model_name(checkpoint_path: str) -> str:
+def get_model_name(checkpoint_path: str) -> str:
     return re.sub(r"(-final)?\.(pt|safetensors)$", "", os.path.basename(checkpoint_path))
 
 
-def released_size_mb(checkpoint_path: str) -> float:
+def measure_released_size_mb(checkpoint_path: str) -> float:
     """The file's size; a training checkpoint's is that of its float32 weights alone."""
     from src import weights
-    resolved = weights.resolve(checkpoint_path)
+    resolved = weights.resolve_checkpoint_path(checkpoint_path)
     if resolved.endswith(".safetensors"):
         return os.path.getsize(resolved) / 1e6
-    state = weights.load(resolved)["model"]
+    state = weights.load_checkpoint(resolved)["model"]
     return sum(tensor.numel() * 4 for tensor in state.values()) / 1e6
 
 
-def validation_loss(checkpoint_path: str, data_path: str, device: str) -> dict:
+def measure_checkpoint_validation_loss(checkpoint_path: str, data_path: str, device: str) -> dict:
     """Mean loss (and its parts) over src/v2/train.py's fixed validation batches."""
-    import torch
-
     from src import weights
     from src.v2 import train
+    from src.v2.char_data import CharData, TrainingSampler
     from src.v2.model import CharWriter
-    checkpoint = weights.load(checkpoint_path)
-    model = CharWriter(**checkpoint["cfg"]).to(device)
-    model.load_state_dict(checkpoint["model"])
-    model.eval()
-    char_index = {c: i for i, c in enumerate(checkpoint["chars"])}
-    char_data = D.CharData(data_path, data_path.replace(".npz", ".json"))
-    batches = train.val_batches(char_data, checkpoint["stats"], char_index)
-    totals = {"val_loss": 0.0, "val_offset_nll": 0.0, "val_pen_ce": 0.0}
-    with torch.no_grad():
-        for batch in batches:
-            loss, parts = train.loss_fn(model, train.to_device(batch, device))
-            totals["val_loss"] += float(loss)
-            totals["val_offset_nll"] += parts["offset_nll"]
-            totals["val_pen_ce"] += parts["pen_ce"]
-    return {name: total / len(batches) for name, total in totals.items()}
+    checkpoint = weights.load_checkpoint(checkpoint_path)
+    model = CharWriter.from_checkpoint(checkpoint, device).eval()
+    char_index = {char: index for index, char in enumerate(checkpoint["chars"])}
+    char_data = CharData(data_path)
+    maker = train.BatchMaker(char_data, checkpoint["stats"], char_index)
+    batches = [train.move_batch_to(batch, device) for batch in maker.make_validation_batches(TrainingSampler(char_data))]
+    return train.measure_validation_loss(model, batches)
 
 
-def legibility_summary(checkpoint_path: str, split: str = "test") -> dict | None:
+def load_legibility_summary(checkpoint_path: str, split: str = "test") -> dict | None:
     """The headline numbers of src/v2/evaluate.py's result for this checkpoint, if it has run."""
-    path = os.path.join(OUT, f"{model_name(checkpoint_path)}-{split}.json")
+    path = os.path.join(V2_RESULTS_DIR, f"{get_model_name(checkpoint_path)}-{split}.json")
     if not os.path.exists(path):
         return None
-    with open(path) as f:
-        result = json.load(f)["v2"]
+    with open(path) as file:
+        result = json.load(file)["v2"]
     overall, groups = result["chars"]["overall"], result["chars"]["groups"]
     return {"chars_legible": overall["lenient"], "broad": overall.get("lenient_broad"),
             **{group: groups.get(group, {}).get("lenient") for group in ("core", "math", "supsub", "greek", "latin")},
@@ -83,11 +72,13 @@ def legibility_summary(checkpoint_path: str, split: str = "test") -> dict | None
             "words_readable": result["words"]["readable"], "math_chars_read": result["math"]["chars_read"]}
 
 
-def score_all(checkpoint_paths: list[str], data_path: str, device: str) -> dict:
+def score_checkpoints(checkpoint_paths: list[str], data_path: str, device: str) -> dict:
+    """Size, validation loss and legibility of each checkpoint, against the first."""
     rows = []
     for path in checkpoint_paths:
-        rows.append({"name": model_name(path), "file_mb": released_size_mb(path),
-                     **validation_loss(path, data_path, device), "legibility": legibility_summary(path)})
+        rows.append({"name": get_model_name(path), "file_mb": measure_released_size_mb(path),
+                     **measure_checkpoint_validation_loss(path, data_path, device),
+                     "legibility": load_legibility_summary(path)})
         print(f"scored {rows[-1]['name']}: val loss {rows[-1]['val_loss']:.4f}", flush=True)
     reference = rows[0]
     for row in rows:
@@ -95,7 +86,7 @@ def score_all(checkpoint_paths: list[str], data_path: str, device: str) -> dict:
     return {"reference": reference["name"], "data": os.path.basename(data_path), "models": rows}
 
 
-def markdown_table(scores: dict) -> str:
+def format_markdown_table(scores: dict) -> str:
     def percent(value):
         return f"{value:.1%}" if isinstance(value, float) else "–"
     lines = ["| | file | val loss | extra loss | chars legible | broad | math | Greek | words readable | math chars read |",
@@ -115,11 +106,11 @@ def main():
     parser.add_argument("--data", required=True, help="the training data (for its val-split writers)")
     parser.add_argument("--device", default="mps")
     args = parser.parse_args()
-    scores = score_all(args.checkpoints, args.data, args.device)
-    out_path = os.path.join(OUT, f"quantized-{scores['reference']}.json")
-    with open(out_path, "w") as f:
-        json.dump(scores, f, ensure_ascii=False, indent=1)
-    print(markdown_table(scores))
+    scores = score_checkpoints(args.checkpoints, args.data, args.device)
+    out_path = os.path.join(V2_RESULTS_DIR, f"quantized-{scores['reference']}.json")
+    with open(out_path, "w") as file:
+        json.dump(scores, file, ensure_ascii=False, indent=1)
+    print(format_markdown_table(scores))
     print(f"wrote {out_path}")
 
 

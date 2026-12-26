@@ -23,10 +23,12 @@ import time
 
 import numpy as np
 
+from src.eval.legibility import ScoringSettings, WritingJob
+from src.paths import RESULTS_DIR
 from src.pipeline.normalize import TARGET_CAP
+from src.write_options import WriteOptions
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-OUT = os.path.join(ROOT, "results", "spacing")
+OUT_DIR = os.path.join(RESULTS_DIR, "spacing")
 WORDS = ["it", "is", "an", "of", "on", "up", "by", "we", "cat", "dog", "box", "jet", "sun", "map",
          "key", "fix", "quiz", "jump", "five", "word", "Tom", "Ada", "2x", "x4", "10", "37",
          "x is 8", "go up", "a cat", "by 2"]
@@ -34,151 +36,180 @@ OVERLAP = 0.25     # neighbours overlap when they share more than this share of 
 MIN_WIDTH = 0.15   # cap heights: a letter as narrow as i or 1 counts as at least this wide
 
 
-def _write_words(args):
-    """One writer: write every word; return [(word, letters, stopped)], letters = one list of
-    strokes ((k, 2) lists) per non-space character of the word, empty where it got no ink."""
-    kind, ckpt, writer, words, seeds, neatness = args
+def write_words(job: WritingJob):
+    """One writer: every word of job.items with every seed, as [(word, letters, stopped)];
+    letters = one list of strokes ((k, 2) lists) per non-space character, empty where it got no
+    ink. Runs in a worker."""
     import torch
     torch.set_num_threads(1)
-    out = []
-    for word in words:
-        n_letters = sum(c != " " for c in word)
-        for sd in seeds:
-            letters: list[list] = [[] for _ in range(n_letters)]
-            if kind in ("v2", "v2-glyphbank"):
-                from src.v2.layout import compose
-                items, _ = compose(word, writer, sd, neatness, source="model" if kind == "v2" else "glyphbank",
-                                   checkpoint=ckpt)
-                chars_ = [it for it in items if not it.label.startswith("bar:")]
-                for k, it in enumerate(chars_[:n_letters]):
-                    letters[k] = [np.asarray(q)[:, :2].tolist() for q in it.strokes]
-                stopped = True
-                if kind == "v2":
-                    from src.v2.layout import get_source
-                    stopped = not any(i["capped"] for i in get_source("model", ckpt).last_info)
-            else:
-                from src.glyphbank.bank import get_bank
-                try:
-                    _, groups, _ = get_bank()._compose(word, writer, sd, neatness)
-                except KeyError:
-                    continue
-                for k, (_, grp) in enumerate(groups):
-                    letters[k] = [g[:, :2].tolist() for g in grp]
-                stopped = True
-            out.append((word, letters, stopped))
-    return writer, out
+    settings = job.settings
+    written = []
+    for word in job.items:
+        for seed in settings.seeds:
+            options = WriteOptions(style=job.writer, seed=seed, neatness=settings.neatness,
+                                   backend=settings.kind, checkpoint=settings.checkpoint)
+            try:
+                letters, stopped = split_word_into_letters(word, options)
+            except KeyError:
+                continue
+            written.append((word, letters, stopped))
+    return job.writer, written
 
 
-def _extent(strokes) -> tuple[float, float]:
-    xs = np.concatenate([np.asarray(s, float)[:, 0] for s in strokes])
+def split_word_into_letters(word: str, options: WriteOptions) -> tuple[list[list], bool]:
+    """(letters, stopped) for one word written with the options: each non-space character's
+    strokes as (k, 2) lists, and whether every character ended before its length cap. Raises
+    KeyError when the glyph bank's compositor can't write the word."""
+    letters: list[list] = [[] for char in word if char != " "]
+    if options.backend == "glyphbank":
+        from src.glyphbank.compositor import get_compositor
+        char_strokes = get_compositor().compose(word, options).char_strokes
+        for index, (_, strokes) in enumerate(char_strokes):
+            letters[index] = [stroke[:, :2].tolist() for stroke in strokes]
+        return letters, True
+    from src.v2.layout import compose, get_source_for
+    items, _ = compose(word, options)
+    chars = [item for item in items if not item.label.startswith("bar:")]
+    for index, item in enumerate(chars[:len(letters)]):
+        letters[index] = [np.asarray(stroke)[:, :2].tolist() for stroke in item.strokes]
+    if options.backend != "v2":
+        return letters, True
+    return letters, not any(info["capped"] for info in get_source_for(options).last_info)
+
+
+def measure_extent(strokes) -> tuple[float, float]:
+    """The leftmost and rightmost x of the strokes."""
+    xs = np.concatenate([np.asarray(stroke, float)[:, 0] for stroke in strokes])
     return float(xs.min()), float(xs.max())
 
 
-def score(kind: str, ckpt: str | None, words=WORDS, writers=None, seeds=(0,), neatness=0.9,
-          workers: int = 4, split: str = "test") -> dict:
-    from src.eval.legibility import split_of, writers_of
-    from src.eval.recognizer import Recognizer, lenient_group
+def measure_pair(left_strokes, right_strokes, cap_height: float) -> dict:
+    """How two neighbouring letters sit: the gap between them (cap heights), whether they
+    overlap, and whether the right one starts left of the left one."""
+    (left_a, right_a), (left_b, right_b) = measure_extent(left_strokes), measure_extent(right_strokes)
+    width_a = max(right_a - left_a, MIN_WIDTH * cap_height)
+    width_b = max(right_b - left_b, MIN_WIDTH * cap_height)
+    shared = (min(right_a, right_b) - max(left_a, left_b)) / min(width_a, width_b)
+    return {"gap": (left_b - right_a) / cap_height, "overlap": shared > OVERLAP,
+            "backwards": left_b + right_b < left_a + right_a}
+
+
+def score_spacing(settings: ScoringSettings, words=WORDS) -> dict:
+    """Every writer of the settings writing every word: per-word rows and a summary."""
+    from src.eval.legibility import get_split
+    from src.eval.recognizer import Recognizer
     from src.glyphbank.bank import get_bank
-    writers = list(writers or writers_of(split))
+    writers = settings.list_writers()
     judge = Recognizer()
     bank = get_bank()
-    jobs = [(kind, ckpt, w, list(words), list(seeds), neatness) for w in writers]
-    with mp.get_context("spawn").Pool(min(workers, len(jobs))) as pool:
-        written = pool.map(_write_words, jobs)
+    jobs = [WritingJob(settings, writer, tuple(words)) for writer in writers]
+    with mp.get_context("spawn").Pool(min(settings.worker_count, len(jobs))) as pool:
+        written = pool.map(write_words, jobs)
     rows = []
-    for w, items in written:
+    for writer, words_written in written:
         # writers of real words (plc_*) aren't in the glyph bank; their words are scaled to the
         # standard cap height (src/pipeline/parse_plucoll.py)
-        cap = bank.style_metrics(w).cap_height if w in bank.writers else TARGET_CAP
-        # read every inked letter in one batch
-        flat = [(i, k) for i, (_, L, _) in enumerate(items) for k, s in enumerate(L) if s]
-        preds = judge.recognize([([np.asarray(s)[:, :2] for s in items[i][1][k]], cap) for i, k in flat])
-        read = dict(zip(flat, preds))
-        for i, (word, L, stopped) in enumerate(items):
-            pos = [j for j, c in enumerate(word) if c != " "]
-            chars = [word[j] for j in pos]
-            inked = [bool(s) for s in L]
-            ok = [inked[k] and lenient_group(read[(i, k)]) == lenient_group(c) for k, c in enumerate(chars)]
-            pairs = []
-            for k in range(len(chars) - 1):
-                if not (inked[k] and inked[k + 1]):
-                    continue
-                (la, ra), (lb, rb) = _extent(L[k]), _extent(L[k + 1])
-                wa, wb = max(ra - la, MIN_WIDTH * cap), max(rb - lb, MIN_WIDTH * cap)
-                shared = (min(ra, rb) - max(la, lb)) / min(wa, wb)
-                pairs.append({"space": pos[k + 1] - pos[k] > 1, "gap": (lb - ra) / cap,
-                              "overlap": shared > OVERLAP, "backwards": lb + rb < la + ra})
-            bad = any(p["overlap"] or p["backwards"] for p in pairs)
-            rows.append({"writer": w, "word": word, "stopped": bool(stopped), "found": sum(inked),
-                         "letters": len(chars), "read": int(sum(ok)),
-                         "read_as": [read.get((i, k), "") for k in range(len(chars))],
-                         "pairs": pairs,
-                         "readable": bool(stopped and all(inked) and all(ok) and not bad)})
-    pairs = [p for r in rows for p in r["pairs"]]
-    n_letters = sum(r["letters"] for r in rows)
+        cap_height = bank.measure_style(writer).cap_height if writer in bank.writers else TARGET_CAP
+        rows += score_words(judge, words_written, cap_height, writer)
+    return {"summary": summarize_rows(rows), "rows": rows, "writers": list(writers),
+            "splits": {writer: get_split(writer) for writer in writers}, "seeds": list(settings.seeds),
+            "neatness": settings.neatness, "words": list(words)}
 
-    def gaps(space):
-        g = [p["gap"] for p in pairs if p["space"] == space]
-        return [float(np.percentile(g, q)) for q in (25, 50, 75)] if g else None
-    summary = {
+
+def score_words(judge, words_written: list[tuple], cap_height: float, writer: str) -> list[dict]:
+    """One row per written word of one writer: letters found and read, and how neighbours sit."""
+    from src.eval.recognizer import is_read_as_same
+    # read every inked letter in one batch
+    inked_letters = [(word_index, letter_index) for word_index, (_, letters, _) in enumerate(words_written)
+                     for letter_index, strokes in enumerate(letters) if strokes]
+    readings = judge.recognize([([np.asarray(stroke)[:, :2] for stroke in words_written[word_index][1][letter_index]],
+                                 cap_height) for word_index, letter_index in inked_letters])
+    read_as = dict(zip(inked_letters, readings))
+    rows = []
+    for word_index, (word, letters, stopped) in enumerate(words_written):
+        positions = [position for position, char in enumerate(word) if char != " "]
+        chars = [word[position] for position in positions]
+        is_inked = [bool(strokes) for strokes in letters]
+        is_read = [is_inked[index] and is_read_as_same(read_as[(word_index, index)], char)
+                   for index, char in enumerate(chars)]
+        pairs = [{"space": positions[index + 1] - positions[index] > 1,
+                  **measure_pair(letters[index], letters[index + 1], cap_height)}
+                 for index in range(len(chars) - 1) if is_inked[index] and is_inked[index + 1]]
+        is_misplaced = any(pair["overlap"] or pair["backwards"] for pair in pairs)
+        rows.append({"writer": writer, "word": word, "stopped": bool(stopped), "found": sum(is_inked),
+                     "letters": len(chars), "read": int(sum(is_read)),
+                     "read_as": [read_as.get((word_index, index), "") for index in range(len(chars))],
+                     "pairs": pairs,
+                     "readable": bool(stopped and all(is_inked) and all(is_read) and not is_misplaced)})
+    return rows
+
+
+def summarize_rows(rows: list[dict]) -> dict:
+    pairs = [pair for row in rows for pair in row["pairs"]]
+    letter_count = sum(row["letters"] for row in rows)
+
+    def get_gap_quartiles(is_across_space):
+        gaps = [pair["gap"] for pair in pairs if pair["space"] == is_across_space]
+        return [float(np.percentile(gaps, quantile)) for quantile in (25, 50, 75)] if gaps else None
+
+    def get_share(values):
+        return float(np.mean(values)) if values else None
+    return {
         "words": len(rows),
-        "readable": float(np.mean([r["readable"] for r in rows])) if rows else None,
-        "letters_read": sum(r["read"] for r in rows) / max(n_letters, 1),
-        "letters_found": sum(r["found"] for r in rows) / max(n_letters, 1),
+        "readable": get_share([row["readable"] for row in rows]),
+        "letters_read": sum(row["read"] for row in rows) / max(letter_count, 1),
+        "letters_found": sum(row["found"] for row in rows) / max(letter_count, 1),
         "pairs": len(pairs),
-        "overlapping": float(np.mean([p["overlap"] for p in pairs])) if pairs else None,
-        "backwards": float(np.mean([p["backwards"] for p in pairs])) if pairs else None,
-        "gap_quartiles": gaps(False),            # cap heights, neighbours in a word
-        "space_gap_quartiles": gaps(True),       # neighbours across a space
-        "stopped": float(np.mean([r["stopped"] for r in rows])) if rows else None,
+        "overlapping": get_share([pair["overlap"] for pair in pairs]),
+        "backwards": get_share([pair["backwards"] for pair in pairs]),
+        "gap_quartiles": get_gap_quartiles(False),            # cap heights, neighbours in a word
+        "space_gap_quartiles": get_gap_quartiles(True),       # neighbours across a space
+        "stopped": get_share([row["stopped"] for row in rows]),
     }
-    return {"summary": summary, "rows": rows, "writers": list(writers),
-            "splits": {w: split_of(w) for w in writers}, "seeds": list(seeds),
-            "neatness": neatness, "words": list(words)}
 
 
-def describe(name: str, s: dict) -> str:
-    g, sg = s["gap_quartiles"], s["space_gap_quartiles"]
+def describe_summary(name: str, summary: dict) -> str:
+    def format_quartiles(quartiles):
+        return f"{quartiles[1]:.2f} [{quartiles[0]:.2f}-{quartiles[2]:.2f}]" if quartiles else "-"
 
-    def q(v):
-        return f"{v[1]:.2f} [{v[0]:.2f}-{v[2]:.2f}]" if v else "-"
-
-    def pct(v):
-        return f"{v:.1%}" if v is not None else "-"
-    return (f"{name}: {s['words']} words, readable {pct(s['readable'])}; letters read {pct(s['letters_read'])}, "
-            f"found {pct(s['letters_found'])}; neighbours overlapping {pct(s['overlapping'])}, "
-            f"backwards {pct(s['backwards'])}; gap {q(g)}, across a space {q(sg)} cap heights; "
-            f"stopped {pct(s['stopped'])}")
+    def format_share(value):
+        return f"{value:.1%}" if value is not None else "-"
+    return (f"{name}: {summary['words']} words, readable {format_share(summary['readable'])}; letters read "
+            f"{format_share(summary['letters_read'])}, found {format_share(summary['letters_found'])}; neighbours "
+            f"overlapping {format_share(summary['overlapping'])}, backwards {format_share(summary['backwards'])}; "
+            f"gap {format_quartiles(summary['gap_quartiles'])}, across a space "
+            f"{format_quartiles(summary['space_gap_quartiles'])} cap heights; stopped {format_share(summary['stopped'])}")
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    which = ap.add_mutually_exclusive_group(required=True)
+    parser = argparse.ArgumentParser()
+    which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument("--v2", help="a v2 checkpoint: its characters, placed by src/v2/layout.py")
     which.add_argument("--v2-glyphbank", action="store_true", help="the glyph bank's characters, placed by src/v2/layout.py")
     which.add_argument("--glyphbank", action="store_true", help="score the glyph bank (reference)")
-    ap.add_argument("--split", default="test", help="score this split's letter writers (default test)")
-    ap.add_argument("--writers", default=None, help="comma-separated writers (overrides --split)")
-    ap.add_argument("--seeds", default="0")
-    ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--name", default=None)
-    args = ap.parse_args()
-    t0 = time.time()
+    parser.add_argument("--split", default="test", help="score this split's letter writers (default test)")
+    parser.add_argument("--writers", default=None, help="comma-separated writers (overrides --split)")
+    parser.add_argument("--seeds", default="0")
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--name", default=None)
+    args = parser.parse_args()
+    started = time.time()
     if args.glyphbank:
-        kind, ckpt = "glyphbank", None
+        kind, checkpoint = "glyphbank", None
     elif args.v2_glyphbank:
-        kind, ckpt = "v2-glyphbank", None
+        kind, checkpoint = "v2-glyphbank", None
     else:
-        kind, ckpt = "v2", args.v2
-    res = score(kind, ckpt, writers=args.writers.split(",") if args.writers else None,
-                seeds=[int(s) for s in args.seeds.split(",")], workers=args.workers, split=args.split)
+        kind, checkpoint = "v2", args.v2
+    settings = ScoringSettings(kind, checkpoint, tuple(args.writers.split(",")) if args.writers else None,
+                               tuple(int(seed) for seed in args.seeds.split(",")), 0.9, args.workers, args.split)
+    results = score_spacing(settings)
     name = args.name or {"glyphbank": "glyphbank", "v2-glyphbank": "glyphbank-layout-v2"}.get(kind) or \
-        os.path.basename(ckpt).replace(".pt", "")
+        os.path.basename(checkpoint).replace(".pt", "")
     name += "" if args.name or args.writers else f"-{args.split}"
-    os.makedirs(OUT, exist_ok=True)
-    with open(os.path.join(OUT, name + ".json"), "w") as f:
-        json.dump(res, f, ensure_ascii=False, indent=1)
-    print(describe("spacing " + name, res["summary"]) + f"  [{time.time() - t0:.0f}s]")
+    os.makedirs(OUT_DIR, exist_ok=True)
+    with open(os.path.join(OUT_DIR, name + ".json"), "w") as file:
+        json.dump(results, file, ensure_ascii=False, indent=1)
+    print(describe_summary("spacing " + name, results["summary"]) + f"  [{time.time() - started:.0f}s]")
 
 
 if __name__ == "__main__":

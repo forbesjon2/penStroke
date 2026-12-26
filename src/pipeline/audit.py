@@ -1,13 +1,13 @@
 """Audit the real samples with a character recognizer and list the extremely bad ones.
 
 Each real sample (UJI, Pendigits) is read by a recognizer that never saw its writer: the writers
-are split into FOLDS groups, a recognizer (the judge's design, src/eval/recognizer.Net) is trained
+are split into FOLD_COUNT groups, a recognizer (the judge's design, src/eval/recognizer.JudgeNet) is trained
 on the other groups' samples and the characters the glyph bank builds from them, and it reads the
 held-out group's samples as they are (no augmentation). A recognizer trained on a sample would
 grade it well whatever it looks like.
 
 A sample is "extremely bad" when that recognizer gives its label's lookalike group
-(recognizer.LOOKALIKES: o/O/0, c/C, ... count as one) less than BAD_P and puts at least BAD_TOP on
+(recognizer.LOOKALIKES: o/O/0, c/C, ... count as one) less than BAD_LABEL_PROBABILITY and puts at least BAD_OTHER_PROBABILITY on
 one other group: it is confidently read as something else (a wrong label, a scribble, half a
 character), not merely unusual. The flagged samples were looked at (results/audit/excluded.png)
 and the good handwriting among them (KEEP: cursive letters, small dots, flat tildes) stays. The list goes to data/processed/excluded.json, which the glyph bank
@@ -25,22 +25,23 @@ import json
 import multiprocessing as mp
 import os
 import time
+from dataclasses import dataclass
 
 import numpy as np
 import torch
 
 from src.eval import recognizer as rz
+from src.paths import PROCESSED_DIR, RESULTS_DIR
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-PROC = os.path.join(ROOT, "data", "processed")
-OUT = os.path.join(PROC, "excluded.json")
-SCORES = os.path.join(ROOT, "results", "audit", "scores.npz")
-FOLD_CKPT = os.path.join(ROOT, "results", "audit", "fold{}.pt")   # kept: they read new sources too
-FOLDS = 4
+EXCLUDED_JSON = os.path.join(PROCESSED_DIR, "excluded.json")
+AUDIT_DIR = os.path.join(RESULTS_DIR, "audit")
+SCORES_NPZ = os.path.join(AUDIT_DIR, "scores.npz")
+FOLD_CHECKPOINT = os.path.join(AUDIT_DIR, "fold{}.pt")   # kept: they read new sources too
+FOLD_COUNT = 4
 EPOCHS = 6
 COPIES = 3
-BAD_P = 0.02          # the label's lookalike group gets less than this ...
-BAD_TOP = 0.6         # ... and one other group at least this
+BAD_LABEL_PROBABILITY = 0.02    # the label's lookalike group gets less than this ...
+BAD_OTHER_PROBABILITY = 0.6     # ... and one other group at least this
 
 # Flagged by the rule but fine on review of results/audit/excluded.png (2026-12-18): good
 # handwriting the recognizer reads poorly. (writer, char, rep) -> why it stays.
@@ -60,86 +61,100 @@ KEEP = {
 }
 
 
-def _real_images(args):
-    """Every real sample of one writer as it is: (sample indices, uint8 images)."""
-    writer, = args
-    bank = rz._BANK
-    cap = bank.style_metrics(writer).cap_height
-    idx, imgs = [], []
-    for (w, _ch), ii in bank.index.items():
-        if w != writer:
-            continue
-        for i in ii:
-            p = bank._sample_pts(i)
-            sids = bank.stroke_ids[i, : bank.meta[i]["n_points"]]
-            S = [p[sids == s] for s in range(int(sids.max()) + 1) if (sids == s).any()]
-            idx.append(i)
-            imgs.append((rz.rasterise(S, cap) * 255).astype(np.uint8))
-    return writer, np.array(idx), np.array(imgs)
+@dataclass(frozen=True)
+class BadSampleRule:
+    """A sample is bad when its label's look-alike group gets less than label_below and one other
+    group at least other_at_least."""
+    label_below: float = BAD_LABEL_PROBABILITY
+    other_at_least: float = BAD_OTHER_PROBABILITY
 
 
-def folds_of(source_of: dict[str, str], k: int = FOLDS) -> dict[str, int]:
-    """Writers dealt round-robin into k folds, each source spread evenly (sorted, so stable)."""
-    out = {}
-    for src in sorted(set(source_of.values())):
-        for j, w in enumerate(sorted(w for w, s in source_of.items() if s == src)):
-            out[w] = j % k
-    return out
+@dataclass(frozen=True)
+class AuditSettings:
+    device: str = "cpu"
+    worker_count: int = 4
+    epochs: int = EPOCHS
+    copies: int = COPIES
 
 
-def score(device: str, workers: int, epochs: int, copies: int):
-    from src import charset as cs
+def draw_real_images(writer: str):
+    """Every real sample of one writer as it is: (writer, sample indices, uint8 images). Runs in
+    a worker of a pool made with recognizer.load_worker_bank."""
+    bank = rz.get_worker_bank()
+    cap_height = bank.measure_style(writer).cap_height
+    indices, images = [], []
+    for sample_indices in bank.get_samples_by_char(writer).values():
+        for index in sample_indices:
+            indices.append(index)
+            images.append(rz.draw_image(bank.get_sample_strokes(index), cap_height))
+    return writer, np.array(indices), np.array(images)
+
+
+def assign_folds(source_of_writer: dict[str, str], fold_count: int = FOLD_COUNT) -> dict[str, int]:
+    """Writers dealt round-robin into fold_count folds, each source spread evenly (sorted, so stable)."""
+    fold_of = {}
+    for source in sorted(set(source_of_writer.values())):
+        writers = sorted(writer for writer, writer_source in source_of_writer.items() if writer_source == source)
+        for position, writer in enumerate(writers):
+            fold_of[writer] = position % fold_count
+    return fold_of
+
+
+def score_samples(settings: AuditSettings):
+    """Every real sample read by the recognizer of the fold its writer is held out of:
+    ((samples, classes) probabilities, classes). Saves the scores and the fold recognizers."""
     from src.glyphbank.bank import GlyphBank
-    classes = cs.all_chars()
-    c2i = {c: i for i, c in enumerate(classes)}
-    bank = GlyphBank(exclude=False)
-    writers = bank.writers
-    fold = folds_of({m["writer"]: m["source"] for m in bank.meta})
-    t0 = time.time()
-    # training images per writer (real + built, jittered) and the raw real samples per writer
+    bank = GlyphBank(is_filtered=False)
+    fold_of = assign_folds({sample["writer"]: sample["source"] for sample in bank.samples})
+    classes, training_images, real_images = draw_audit_images(bank, settings)
+    probabilities = np.zeros((len(bank.samples), len(classes)), np.float32)
+    is_scored = np.zeros(len(bank.samples), bool)
+    for fold in range(FOLD_COUNT):
+        training_writers = [writer for writer in bank.writers if fold_of[writer] != fold and len(training_images[writer][0])]
+        held_out = [writer for writer in bank.writers if fold_of[writer] == fold]
+        indices = np.concatenate([real_images[writer][0] for writer in held_out])
+        held_out_images = np.concatenate([real_images[writer][1] for writer in held_out])
+        class_index = {char: column for column, char in enumerate(classes)}
+        image_sets = {"train": (np.concatenate([training_images[writer][0] for writer in training_writers]),
+                                np.concatenate([training_images[writer][1] for writer in training_writers])),
+                      "val": (held_out_images, np.array([class_index[bank.samples[index]["char"]] for index in indices]))}
+        print(f"fold {fold}: train {len(image_sets['train'][0])} images from {len(training_writers)} writers, "
+              f"score {len(indices)} samples of {len(held_out)}", flush=True)
+        net = rz.train_recognizer(classes, image_sets, rz.TrainingSettings(epochs=settings.epochs, device=settings.device,
+                                                                           seed=100 + fold))
+        probabilities[indices] = rz.predict_probabilities(net, held_out_images, settings.device)
+        is_scored[indices] = True
+        os.makedirs(AUDIT_DIR, exist_ok=True)
+        torch.save({"model": net.state_dict(), "classes": classes, "variant": "judge", "fold": fold,
+                    "writers": training_writers}, FOLD_CHECKPOINT.format(fold))
+    assert is_scored.all(), "every real sample is scored once"
+    np.savez_compressed(SCORES_NPZ, probs=probabilities, classes=np.array(classes),
+                        fold=np.array([fold_of[sample["writer"]] for sample in bank.samples]))
+    return probabilities, classes
+
+
+def draw_audit_images(bank, settings: AuditSettings):
+    """(classes, writer -> (training images, class indices), writer -> (sample indices, real
+    images)): the training images are each writer's real and built characters, jittered."""
+    from src import charset as cs
+    classes = cs.list_all_chars()
+    class_index = {char: column for column, char in enumerate(classes)}
+    started = time.time()
     jobs = []
-    for w in writers:
-        pools = cs.writer_pools(bank, w)
-        jobs.append((w, [c for g in pools.values() for c in g if c in c2i], copies))
-    train_imgs, real = {}, {}
-    with mp.get_context("spawn").Pool(workers, initializer=rz._init_worker) as pool:
-        for w, X, y in pool.imap_unordered(rz._writer_images, jobs):
-            train_imgs[w] = (X, np.array([c2i[c] for c in y]))
-        for w, idx, X in pool.imap_unordered(_real_images, [(w,) for w in writers]):
-            real[w] = (idx, X)
-    print(f"images in {time.time() - t0:.0f}s: train {sum(len(v[0]) for v in train_imgs.values())}, "
-          f"real {sum(len(v[0]) for v in real.values())}", flush=True)
-    n = len(bank.meta)
-    probs = np.zeros((n, len(classes)), np.float32)
-    seen = np.zeros(n, bool)
-    for f in range(FOLDS):
-        tr = [w for w in writers if fold[w] != f and len(train_imgs[w][0])]
-        ho = [w for w in writers if fold[w] == f]
-        Xtr = np.concatenate([train_imgs[w][0] for w in tr])
-        ytr = np.concatenate([train_imgs[w][1] for w in tr])
-        idx = np.concatenate([real[w][0] for w in ho])
-        Xho = np.concatenate([real[w][1] for w in ho])
-        yho = np.array([c2i[bank.meta[i]["char"]] for i in idx])
-        print(f"fold {f}: train {len(Xtr)} images from {len(tr)} writers, score {len(idx)} samples of {len(ho)}", flush=True)
-        net = rz.train(classes, {"train": (Xtr, ytr), "val": (Xho, yho)}, epochs=epochs, device=device, seed=100 + f)
-        probs[idx] = softmax(net, Xho, device)
-        seen[idx] = True
-        os.makedirs(os.path.dirname(SCORES), exist_ok=True)
-        torch.save({"model": net.state_dict(), "classes": classes, "variant": "judge", "fold": f,
-                    "writers": tr}, FOLD_CKPT.format(f))
-    assert seen.all(), "every real sample is scored once"
-    np.savez_compressed(SCORES, probs=probs, classes=np.array(classes), fold=np.array([fold[m["writer"]] for m in bank.meta]))
-    return probs, classes
-
-
-@torch.no_grad()
-def softmax(net, X, device, batch: int = 1024) -> np.ndarray:
-    net.eval()
-    out = []
-    for i in range(0, len(X), batch):
-        x = torch.from_numpy(X[i: i + batch]).float().div(255).unsqueeze(1).to(device)
-        out.append(torch.softmax(net(x), 1).cpu().numpy())
-    return np.concatenate(out)
+    for writer in bank.writers:
+        writable = cs.get_writable_chars_by_group(bank, writer)
+        jobs.append(rz.WriterImageJob(writer, [char for chars in writable.values() for char in chars if char in class_index],
+                                      settings.copies))
+    training_images, real_images = {}, {}
+    # unfiltered, like the bank this scores: every real sample is read, the listed ones included
+    with mp.get_context("spawn").Pool(settings.worker_count, initializer=rz.load_worker_bank, initargs=(False,)) as pool:
+        for writer, images, labels in pool.imap_unordered(rz.draw_writer_images, jobs):
+            training_images[writer] = (images, np.array([class_index[char] for char in labels]))
+        for writer, indices, images in pool.imap_unordered(draw_real_images, bank.writers):
+            real_images[writer] = (indices, images)
+    print(f"images in {time.time() - started:.0f}s: train {sum(len(images) for images, _ in training_images.values())}, "
+          f"real {sum(len(indices) for indices, _ in real_images.values())}", flush=True)
+    return classes, training_images, real_images
 
 
 class FoldEnsemble:
@@ -148,122 +163,127 @@ class FoldEnsemble:
 
     def __init__(self, device: str = "cpu"):
         self.nets = []
-        for f in range(FOLDS):
-            ck = torch.load(FOLD_CKPT.format(f), map_location=device, weights_only=False)
-            net = rz.Net(len(ck["classes"])).to(device)
-            net.load_state_dict(ck["model"])
+        for fold in range(FOLD_COUNT):
+            checkpoint = torch.load(FOLD_CHECKPOINT.format(fold), map_location=device, weights_only=False)
+            net = rz.JudgeNet(len(checkpoint["classes"])).to(device)
+            net.load_state_dict(checkpoint["model"])
             self.nets.append(net.eval())
-        self.classes = list(ck["classes"])
+        self.classes = list(checkpoint["classes"])
         self.device = device
 
-    def probs(self, images: np.ndarray) -> np.ndarray:
-        return np.mean([softmax(n, images, self.device) for n in self.nets], 0)
+    def read_probabilities(self, images: np.ndarray) -> np.ndarray:
+        return np.mean([rz.predict_probabilities(net, images, self.device) for net in self.nets], 0)
 
-    def verdicts(self, images: np.ndarray, labels: list[str], bad_p: float = BAD_P, bad_top: float = BAD_TOP):
-        """(p of the label's lookalike group, top reading, bad?) per image."""
-        P = self.probs(images)
-        G, _groups, g2i = group_probs(P, self.classes)
-        own = np.array([G[i, g2i[rz.lenient_group(c)]] for i, c in enumerate(labels)])
-        other = G.copy()
-        other[np.arange(len(labels)), [g2i[rz.lenient_group(c)] for c in labels]] = -1
-        bad = (own < bad_p) & (other.max(1) >= bad_top)
-        return own, [self.classes[k] for k in P.argmax(1)], bad
-
-
-def group_probs(probs: np.ndarray, classes: list[str]):
-    """Per sample: the probability of each lookalike group (columns: sorted group names)."""
-    groups = sorted({rz.lenient_group(c) for c in classes})
-    g2i = {g: i for i, g in enumerate(groups)}
-    M = np.zeros((len(classes), len(groups)), np.float32)
-    for i, c in enumerate(classes):
-        M[i, g2i[rz.lenient_group(c)]] = 1
-    return probs @ M, groups, g2i
+    def judge_images(self, images: np.ndarray, labels: list[str], rule: BadSampleRule = BadSampleRule()):
+        """(p of the label's lookalike group, top reading, is bad) per image."""
+        probabilities = self.read_probabilities(images)
+        group_probabilities, column_of = rz.sum_by_lookalike_group(probabilities, self.classes)
+        label_probabilities = rz.get_label_group_probabilities(group_probabilities, column_of, labels)
+        others = group_probabilities.copy()
+        others[np.arange(len(labels)), [column_of[rz.get_lookalike_group(label)] for label in labels]] = -1
+        is_bad = (label_probabilities < rule.label_below) & (others.max(1) >= rule.other_at_least)
+        return label_probabilities, [self.classes[column] for column in probabilities.argmax(1)], is_bad
 
 
-def judge(meta, probs, classes, bad_p=BAD_P, bad_top=BAD_TOP) -> list[dict]:
-    G, _groups, g2i = group_probs(probs, classes)
-    out = []
-    for i, m in enumerate(meta):
-        g = g2i[rz.lenient_group(m["char"])]
-        p_own = float(G[i, g])
-        other = G[i].copy()
-        other[g] = -1
-        j = int(other.argmax())
-        top_char = classes[int(probs[i].argmax())]
-        if p_own < bad_p and other[j] >= bad_top and (m["writer"], m["char"], m.get("rep")) not in KEEP:
-            out.append({"index": i, "writer": m["writer"], "char": m["char"], "rep": m.get("rep"),
-                        "source": m["source"], "p_label": round(p_own, 4), "read_as": top_char,
-                        "p_read": round(float(other[j]), 3)})
-    return out
+def find_bad_samples(samples: list[dict], scores: tuple[np.ndarray, list[str]], rule: BadSampleRule) -> list[dict]:
+    """The samples the rule flags, less those KEEP lists, as the excluded.json entries."""
+    probabilities, classes = scores
+    group_probabilities, column_of = rz.sum_by_lookalike_group(probabilities, classes)
+    bad = []
+    for index, sample in enumerate(samples):
+        label_column = column_of[rz.get_lookalike_group(sample["char"])]
+        label_probability = float(group_probabilities[index, label_column])
+        others = group_probabilities[index].copy()
+        others[label_column] = -1
+        best_other = int(others.argmax())
+        is_kept = (sample["writer"], sample["char"], sample.get("rep")) in KEEP
+        if label_probability < rule.label_below and others[best_other] >= rule.other_at_least and not is_kept:
+            bad.append({"index": index, "writer": sample["writer"], "char": sample["char"], "rep": sample.get("rep"),
+                        "source": sample["source"], "p_label": round(label_probability, 4),
+                        "read_as": classes[int(probabilities[index].argmax())],
+                        "p_read": round(float(others[best_other]), 3)})
+    return bad
 
 
-def sheet(bank, bad: list[dict], path: str, cols: int = 16):
+def save_bad_sample_sheet(bank, bad: list[dict], path: str):
+    """A contact sheet of the bad samples, 16 to a row, each titled with its label and reading."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    rows = max(1, -(-len(bad) // cols))
-    fig, axes = plt.subplots(rows, cols, figsize=(cols * 1.0, rows * 1.25))
+    columns = 16
+    rows = max(1, -(-len(bad) // columns))
+    figure, axes = plt.subplots(rows, columns, figsize=(columns * 1.0, rows * 1.25))
     axes = np.atleast_2d(axes)
-    for ax in axes.flat:
-        ax.axis("off")
-    for ax, b in zip(axes.flat, bad):
-        i = b["index"]
-        p = bank._sample_pts(i)
-        sids = bank.stroke_ids[i, : bank.meta[i]["n_points"]]
-        for s in range(int(sids.max()) + 1):
-            q = p[sids == s]
-            ax.plot(q[:, 0], -q[:, 1], "k-", lw=0.9)
-            if len(q) == 1:
-                ax.plot(q[:, 0], -q[:, 1], "k.", ms=2)
-        cap = bank.style_metrics(b["writer"]).cap_height
-        ax.axhline(0, color="#bbb", lw=0.4)
-        ax.axhline(cap, color="#ddd", lw=0.4)
-        ax.set_aspect("equal")
-        ax.set_title(f"{b['char']}→{b['read_as']} {b['p_label']:.3f}\n{b['writer'][-7:]}", fontsize=5.5)
+    for axis in axes.flat:
+        axis.axis("off")
+    for axis, entry in zip(axes.flat, bad):
+        points, stroke_ids = bank.get_sample_points(entry["index"]), bank.get_sample_stroke_ids(entry["index"])
+        for stroke in range(int(stroke_ids.max()) + 1):
+            stroke_points = points[stroke_ids == stroke]
+            axis.plot(stroke_points[:, 0], -stroke_points[:, 1], "k-", lw=0.9)
+            if len(stroke_points) == 1:
+                axis.plot(stroke_points[:, 0], -stroke_points[:, 1], "k.", ms=2)
+        axis.axhline(0, color="#bbb", lw=0.4)
+        axis.axhline(bank.measure_style(entry["writer"]).cap_height, color="#ddd", lw=0.4)
+        axis.set_aspect("equal")
+        axis.set_title(f"{entry['char']}→{entry['read_as']} {entry['p_label']:.3f}\n{entry['writer'][-7:]}", fontsize=5.5)
     plt.tight_layout()
     plt.savefig(path, dpi=150)
-    plt.close(fig)
+    plt.close(figure)
+
+
+def print_reading_summary(samples: list[dict], scores: tuple[np.ndarray, list[str]]):
+    """How well the out-of-fold recognizers read the real samples overall."""
+    probabilities, classes = scores
+    group_probabilities, column_of = rz.sum_by_lookalike_group(probabilities, classes)
+    label_probabilities = rz.get_label_group_probabilities(group_probabilities, column_of, [sample["char"] for sample in samples])
+    top_readings = np.array([classes[column] for column in probabilities.argmax(1)])
+    strict = float(np.mean([reading == sample["char"] for reading, sample in zip(top_readings, samples)]))
+    print(f"out-of-fold reading of the real samples: top guess right {strict:.1%}, label group p >= 0.5 "
+          f"{float(np.mean(label_probabilities >= 0.5)):.1%}; p(label group) quartiles "
+          f"{np.percentile(label_probabilities, [1, 5, 25, 50]).round(3).tolist()} (1st, 5th, 25th, 50th pct)")
+
+
+def save_excluded_list(bad: list[dict], rule: BadSampleRule, sample_count: int):
+    with open(EXCLUDED_JSON, "w") as file:
+        json.dump({"rule": f"out-of-fold recognizer ({FOLD_COUNT} writer folds, judge design): p(label lookalike group) < "
+                           f"{rule.label_below} and another group >= {rule.other_at_least}",
+                   "kept_on_review": [{"writer": writer, "char": char, "rep": rep, "why": why}
+                                      for (writer, char, rep), why in KEEP.items()],
+                   "n_samples": sample_count, "excluded": bad}, file, ensure_ascii=False, indent=0)
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--device", default="cpu")
-    ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--threads", type=int, default=4)
-    ap.add_argument("--epochs", type=int, default=EPOCHS)
-    ap.add_argument("--copies", type=int, default=COPIES)
-    ap.add_argument("--rescore", action="store_true", help="reuse results/audit/scores.npz")
-    ap.add_argument("--bad-p", type=float, default=BAD_P)
-    ap.add_argument("--bad-top", type=float, default=BAD_TOP)
-    args = ap.parse_args()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--epochs", type=int, default=EPOCHS)
+    parser.add_argument("--copies", type=int, default=COPIES)
+    parser.add_argument("--rescore", action="store_true", help="reuse results/audit/scores.npz")
+    parser.add_argument("--bad-p", type=float, default=BAD_LABEL_PROBABILITY)
+    parser.add_argument("--bad-top", type=float, default=BAD_OTHER_PROBABILITY)
+    args = parser.parse_args()
     torch.set_num_threads(args.threads)
     from src.glyphbank.bank import GlyphBank
-    bank = GlyphBank(exclude=False)
+    bank = GlyphBank(is_filtered=False)
     if args.rescore:
-        z = np.load(SCORES)
-        probs, classes = z["probs"], list(z["classes"])
+        saved = np.load(SCORES_NPZ)
+        scores = (saved["probs"], list(saved["classes"]))
     else:
-        probs, classes = score(args.device, args.workers, args.epochs, args.copies)
-    G, _groups, g2i = group_probs(probs, classes)
-    own = np.array([G[i, g2i[rz.lenient_group(m["char"])]] for i, m in enumerate(bank.meta)])
-    top1 = np.array([classes[k] for k in probs.argmax(1)])
-    strict = float(np.mean([t == m["char"] for t, m in zip(top1, bank.meta)]))
-    print(f"out-of-fold reading of the real samples: top guess right {strict:.1%}, label group p >= 0.5 {float(np.mean(own >= 0.5)):.1%}; "
-          f"p(label group) quartiles {np.percentile(own, [1, 5, 25, 50]).round(3).tolist()} (1st, 5th, 25th, 50th pct)")
-    bad = judge(bank.meta, probs, classes, args.bad_p, args.bad_top)
-    by_src = {}
-    for b in bad:
-        by_src[b["source"]] = by_src.get(b["source"], 0) + 1
-    print(f"extremely bad: {len(bad)} of {len(bank.meta)} ({len(bad) / len(bank.meta):.2%}) {by_src}")
-    with open(OUT, "w") as f:
-        json.dump({"rule": f"out-of-fold recognizer ({FOLDS} writer folds, judge design): p(label lookalike group) < "
-                           f"{args.bad_p} and another group >= {args.bad_top}",
-                   "kept_on_review": [{"writer": w, "char": c, "rep": r, "why": y} for (w, c, r), y in KEEP.items()],
-                   "n_samples": len(bank.meta), "excluded": bad}, f, ensure_ascii=False, indent=0)
-    os.makedirs(os.path.join(ROOT, "results", "audit"), exist_ok=True)
-    png = os.path.join(ROOT, "results", "audit", "excluded.png")
-    sheet(bank, sorted(bad, key=lambda b: (b["source"], b["char"])), png)
-    print(f"wrote {OUT} and {png}")
+        scores = score_samples(AuditSettings(args.device, args.workers, args.epochs, args.copies))
+    print_reading_summary(bank.samples, scores)
+    rule = BadSampleRule(args.bad_p, args.bad_top)
+    bad = find_bad_samples(bank.samples, scores, rule)
+    count_by_source = {}
+    for entry in bad:
+        count_by_source[entry["source"]] = count_by_source.get(entry["source"], 0) + 1
+    print(f"extremely bad: {len(bad)} of {len(bank.samples)} ({len(bad) / len(bank.samples):.2%}) {count_by_source}")
+    save_excluded_list(bad, rule, len(bank.samples))
+    os.makedirs(AUDIT_DIR, exist_ok=True)
+    sheet_path = os.path.join(AUDIT_DIR, "excluded.png")
+    save_bad_sample_sheet(bank, sorted(bad, key=lambda entry: (entry["source"], entry["char"])), sheet_path)
+    print(f"wrote {EXCLUDED_JSON} and {sheet_path}")
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ r"""More open data for line 2.x: single characters from sources beyond the glyph
   they come in words, at their real size and height on the word's baseline. The tablet sampled
   at 100 Hz, several times denser than the UJI tablet, so each writer's points are thinned to the
   UJI writers' spacing. Every whole letter is kept, many per writer: training picks a writer
-  first and then one of their samples (src/v2/data.CharData.sample_group), so a writer with many
+  first and then one of their samples (src/v2/char_data.TrainingSampler.pick_group), so a writer with many
   samples gets more variety, not more weight. The writers keep their PluColl split (train, val);
   the test-split writers are left out.
 * Omniglot (MIT, https://github.com/brendenlake/omniglot). 20 people each drew the 24 Greek and
@@ -24,24 +24,28 @@ these writers) and dropped under the audit's rule for "extremely bad".
 """
 from __future__ import annotations
 
+import argparse
 import collections
 import glob
-import hashlib
 import json
 import os
 import time
+from dataclasses import dataclass
 
 import numpy as np
 
 from src.eval import recognizer as rz
-from src.glyphbank.bank import GlyphBank, stable_hash
-from src.v2 import data as D
+from src.glyphbank.bank import GlyphBank
+from src.paths import PROCESSED_DIR, RAW_DIR, json_path_for
+from src.seeds import make_rng
+from src.strokes import align_left, resample_stroke, smooth_stroke, thin_strokes
+from src.v2 import data as v2_data
+from src.v2.char_data import save_labelled_samples
+from src.v2.encoding import MAX_POINTS
 
-ROOT = D.ROOT
-PROC = D.PROC
-OUT_NPZ = os.path.join(PROC, "v2_extra.npz")
-OUT_JSON = os.path.join(PROC, "v2_extra.json")
-OMNIGLOT = os.path.join(ROOT, "data", "raw", "omniglot", "x", "strokes_background")
+OUT_NPZ = os.path.join(PROCESSED_DIR, "v2_extra.npz")
+OUT_JSON = json_path_for(OUT_NPZ)
+OMNIGLOT_DIR = os.path.join(RAW_DIR, "omniglot", "x", "strokes_background")
 
 SOURCES = {
     "plucoll-1994": {"url": "https://zenodo.org/records/7894283", "license": "CC BY 4.0", "tier": "A",
@@ -51,247 +55,266 @@ SOURCES = {
                  "kind": "online (mouse)", "citation": "B. M. Lake, R. Salakhutdinov, J. B. Tenenbaum, "
                  "Human-level concept learning through probabilistic program induction, Science 350, 2015"},
 }
-PER_WC: int | None = None     # most samples of one letter per writer (None: all)
-GREEK = "αβγδεζηθικλμνξοπρστυφχψω"          # Omniglot's Greek character01..24
-LATIN = "abcdefghijklmnopqrstuvwxyz"         # Omniglot's Latin character01..26
-CAP = 700.0
+MAX_PER_WRITER_CHAR: int | None = None     # most samples of one letter per writer (None: all)
+OMNIGLOT_GREEK = "αβγδεζηθικλμνξοπρστυφχψω"          # Omniglot's Greek character01..24
+OMNIGLOT_LATIN = "abcdefghijklmnopqrstuvwxyz"         # Omniglot's Latin character01..26
+CAP_HEIGHT = 700.0
 
 
 # ---- shared ---------------------------------------------------------------------------------------
-def uji_step(bank: GlyphBank) -> float:
+def measure_uji_point_spacing(bank: GlyphBank) -> float:
     """Median distance between pen-down points of the UJI writers (font units)."""
-    return float(np.median([bank.writer_step(w) for w in bank.writers if "UJI" in w or "UPV" in w]))
+    return float(np.median([bank.measure_point_spacing(writer) for writer in bank.writers
+                            if "UJI" in writer or "UPV" in writer]))
 
 
-def thin(S: list[np.ndarray], k: int) -> list[np.ndarray]:
-    """Every k-th point of each stroke, its last point always kept."""
-    if k <= 1:
-        return S
-    out = []
-    for s in S:
-        keep = np.zeros(len(s), bool)
-        keep[::k] = True
-        keep[-1] = True
-        out.append(s[keep])
-    return out
+def measure_vertical_extent(points: np.ndarray, cap_height: float) -> tuple[float, float]:
+    """(top, bottom) of the points in CAP_HEIGHT units."""
+    return points[:, 1].min() * CAP_HEIGHT / cap_height, points[:, 1].max() * CAP_HEIGHT / cap_height
 
 
-def resample(s: np.ndarray, step: float) -> np.ndarray:
-    """Evenly spaced points along a stroke (at least its two ends)."""
-    if len(s) < 2:
-        return s
-    d = np.r_[0, np.cumsum(np.hypot(*np.diff(s, axis=0).T))]
-    if d[-1] < 1e-6:
-        return s[:1]
-    n = max(2, round(d[-1] / step) + 1)
-    u = np.linspace(0, d[-1], n)
-    return np.c_[np.interp(u, d, s[:, 0]), np.interp(u, d, s[:, 1])]
+def get_median_extents(extents: dict[str, list]) -> dict[str, tuple[float, float]]:
+    return {char: tuple(np.median(np.array(values), axis=0)) for char, values in extents.items()}
 
 
-def smooth(s: np.ndarray, passes: int = 2) -> np.ndarray:
-    """[1 2 1] / 4 on the inner points, ends fixed: takes the stair steps off a mouse path."""
-    s = s.copy()
-    for _ in range(passes):
-        if len(s) > 2:
-            s[1:-1] = 0.25 * s[:-2] + 0.5 * s[1:-1] + 0.25 * s[2:]
-    return s
+def measure_own_extents(bank: GlyphBank, chars: str) -> dict[str, tuple[float, float]]:
+    """Median (top, bottom) of each character in cap-700 units, from the writers' own samples."""
+    extents = collections.defaultdict(list)
+    for writer in bank.writers:
+        cap_height = None
+        for char, indices in bank.get_samples_by_char(writer).items():
+            if char not in chars:
+                continue
+            cap_height = cap_height or bank.measure_style(writer).cap_height
+            extents[char] += [measure_vertical_extent(bank.get_sample_points(index), cap_height) for index in indices]
+    return get_median_extents(extents)
 
 
-def extents(bank: GlyphBank, chars: str, own: bool) -> dict[str, tuple[float, float]]:
-    """Median (top, bottom) of each character in cap-700 units: from the writers' own samples
-    (own=True) or from the glyph bank's built characters (own=False, v2_chars.npz)."""
-    tops = collections.defaultdict(list)
-    if own:
-        for (w, c), ii in bank.index.items():
-            if c in chars:
-                cap = bank.style_metrics(w).cap_height
-                for i in ii:
-                    p = bank._sample_pts(i)
-                    tops[c].append((p[:, 1].min() * CAP / cap, p[:, 1].max() * CAP / cap))
-    else:
-        with np.load(D.OUT_NPZ) as z:                # read each array once (NpzFile reloads on access)
-            d = {k: z[k] for k in ("own", "char", "writer", "pts", "n")}
-        with open(D.OUT_JSON) as f:
-            meta = json.load(f)
-        for k in np.flatnonzero(~d["own"]):
-            c = meta["chars"][d["char"][k]]
-            if c in chars:
-                w = meta["writers"][d["writer"][k]]
-                p = d["pts"][k, : d["n"][k]]
-                cap = bank.style_metrics(w).cap_height
-                tops[c].append((p[:, 1].min() * CAP / cap, p[:, 1].max() * CAP / cap))
-    return {c: tuple(np.median(np.array(v), axis=0)) for c, v in tops.items()}
+def measure_built_extents(bank: GlyphBank, chars: str) -> dict[str, tuple[float, float]]:
+    """Median (top, bottom) of each character in cap-700 units, from the glyph bank's built
+    characters (v2_chars.npz)."""
+    extents = collections.defaultdict(list)
+    with np.load(v2_data.OUT_NPZ) as stored:        # read each array once (NpzFile reloads on access)
+        arrays = {key: stored[key] for key in ("own", "char", "writer", "pts", "n")}
+    with open(json_path_for(v2_data.OUT_NPZ)) as file:
+        info = json.load(file)
+    for index in np.flatnonzero(~arrays["own"]):
+        char = info["chars"][arrays["char"][index]]
+        if char in chars:
+            writer = info["writers"][arrays["writer"][index]]
+            points = arrays["pts"][index, : arrays["n"][index]]
+            extents[char].append(measure_vertical_extent(points, bank.measure_style(writer).cap_height))
+    return get_median_extents(extents)
 
 
 # ---- PluColl letters ------------------------------------------------------------------------------
-def plucoll_letters(step: float, seed: int = 0):
-    with np.load(os.path.join(PROC, "words_plucoll.npz")) as d:
-        P, C, S, W = d["pts"], d["char_of_point"], d["stroke_ids"], d["whole"]
-    with open(os.path.join(PROC, "words_plucoll.json")) as f:
-        words = json.load(f)["words"]
-    why = collections.Counter()
-    found = collections.defaultdict(list)            # (writer, char) -> [strokes]
-    gaps = collections.defaultdict(list)             # writer -> point spacing
-    for i, m in enumerate(words):
-        if m["split"] == "test":
+@dataclass
+class PlucollLetters:
+    """Whole letters cut from PluColl's words: (writer, char) -> [strokes], each writer's point
+    spacing and split, and why letters were dropped."""
+    found: dict
+    point_gaps: dict
+    split_of: dict
+    drop_reasons: collections.Counter
+
+
+def load_plucoll_words():
+    with np.load(os.path.join(PROCESSED_DIR, "words_plucoll.npz")) as stored:
+        arrays = {key: stored[key] for key in ("pts", "char_of_point", "stroke_ids", "whole")}
+    with open(os.path.join(PROCESSED_DIR, "words_plucoll.json")) as file:
+        return arrays, json.load(file)["words"]
+
+
+def cut_whole_letters() -> PlucollLetters:
+    """Every letter of the non-test words that is whole pen-down strokes."""
+    arrays, words = load_plucoll_words()
+    letters = PlucollLetters(collections.defaultdict(list), collections.defaultdict(list),
+                             {word["writer"]: word["split"] for word in words}, collections.Counter())
+    for word_index, word in enumerate(words):
+        if word["split"] == "test":
             continue
-        n = m["n_points"]
-        for j, ch in enumerate(m["text"]):
-            mask = C[i, :n] == j
-            if not mask.any():
+        point_count = word["n_points"]
+        char_of_point = arrays["char_of_point"][word_index, :point_count]
+        for char_index, char in enumerate(word["text"]):
+            is_in_char = char_of_point == char_index
+            if not is_in_char.any():
                 continue
-            if not W[i, :n][mask].all():
-                why["cut from a joined stroke"] += 1
+            if not arrays["whole"][word_index, :point_count][is_in_char].all():
+                letters.drop_reasons["cut from a joined stroke"] += 1
                 continue
-            p, s = P[i, :n][mask].astype(np.float64), S[i, :n][mask]
-            strokes = [p[s == k] for k in dict.fromkeys(s.tolist())]
-            found[(m["writer"], ch)].append(strokes)
-            for q in strokes:
-                if len(q) > 1:
-                    gaps[m["writer"]] += np.hypot(*np.diff(q, axis=0).T).tolist()
-    factor = {w: max(1, round(float(step / max(np.median([g for g in v if g > 0]), 1e-6)))) for w, v in gaps.items()}
-    split = {m["writer"]: m["split"] for m in words}
-    out = []
-    for (w, ch), items in sorted(found.items()):
-        rng = np.random.default_rng([seed, stable_hash(w, ch, "plc-letters")])
-        if PER_WC and len(items) > PER_WC:
-            why[f"over {PER_WC} per writer and letter"] += len(items) - PER_WC
-            items = [items[k] for k in sorted(rng.choice(len(items), PER_WC, replace=False))]
+            points = arrays["pts"][word_index, :point_count][is_in_char].astype(np.float64)
+            stroke_ids = arrays["stroke_ids"][word_index, :point_count][is_in_char]
+            strokes = [points[stroke_ids == stroke_id] for stroke_id in dict.fromkeys(stroke_ids.tolist())]
+            letters.found[(word["writer"], char)].append(strokes)
+            for stroke in strokes:
+                if len(stroke) > 1:
+                    letters.point_gaps[word["writer"]] += np.hypot(*np.diff(stroke, axis=0).T).tolist()
+    return letters
+
+
+def get_drop_reason(strokes: list[np.ndarray], char: str) -> str | None:
+    """Why a cut letter is dropped (too small, too big, too long), or None to keep it."""
+    points = np.concatenate(strokes)
+    height, width = np.ptp(points[:, 1]), np.ptp(points[:, 0])
+    if height < 0.05 * CAP_HEIGHT and char not in "-.":
+        return "too small"
+    if width > 2.0 * CAP_HEIGHT or height > 2.2 * CAP_HEIGHT:
+        return "too big"
+    if len(points) > MAX_POINTS:
+        return "too long"
+    return None
+
+
+def cut_plucoll_letters(point_spacing: float, seed: int = 0):
+    """(samples, drop reasons, each writer's thinning factor): PluColl's whole letters, thinned to
+    `point_spacing`."""
+    letters = cut_whole_letters()
+    drop_reasons = letters.drop_reasons
+    thinning = {writer: max(1, round(float(point_spacing / max(np.median([gap for gap in gaps if gap > 0]), 1e-6))))
+                for writer, gaps in letters.point_gaps.items()}
+    samples = []
+    for (writer, char), items in sorted(letters.found.items()):
+        rng = make_rng(seed, writer, char, "plc-letters")
+        if MAX_PER_WRITER_CHAR and len(items) > MAX_PER_WRITER_CHAR:
+            drop_reasons[f"over {MAX_PER_WRITER_CHAR} per writer and letter"] += len(items) - MAX_PER_WRITER_CHAR
+            items = [items[index] for index in sorted(rng.choice(len(items), MAX_PER_WRITER_CHAR, replace=False))]
         for strokes in items:
-            strokes = thin(strokes, factor[w])
-            pts = np.concatenate(strokes)
-            h, wd = np.ptp(pts[:, 1]), np.ptp(pts[:, 0])
-            if h < 0.05 * CAP and ch not in "-.":
-                why["too small"] += 1
+            strokes = thin_strokes(strokes, thinning[writer])
+            reason = get_drop_reason(strokes, char)
+            if reason:
+                drop_reasons[reason] += 1
                 continue
-            if wd > 2.0 * CAP or h > 2.2 * CAP:
-                why["too big"] += 1
-                continue
-            if len(pts) > D.MAX_POINTS:
-                why["too long"] += 1
-                continue
-            out.append({"strokes": strokes, "char": ch, "writer": w, "split": split[w], "source": "plucoll-1994"})
-    return out, dict(why), {w: factor[w] for w in sorted(factor)}
+            samples.append({"strokes": strokes, "char": char, "writer": writer, "split": letters.split_of[writer],
+                            "source": "plucoll-1994"})
+    return samples, dict(drop_reasons), {writer: thinning[writer] for writer in sorted(thinning)}
 
 
 # ---- Omniglot -------------------------------------------------------------------------------------
-def read_omniglot(path: str) -> list[np.ndarray]:
+def load_omniglot_strokes(path: str) -> list[np.ndarray]:
     """[x, y] strokes, y down (the files are y up). Times are dropped (the model has none)."""
-    S, cur = [], []
-    with open(path) as f:
-        for line in f:
+    strokes, current = [], []
+    with open(path) as file:
+        for line in file:
             line = line.strip()
             if line == "START":
                 continue
             if line == "BREAK":
-                if cur:
-                    S.append(np.array(cur))
-                cur = []
+                if current:
+                    strokes.append(np.array(current))
+                current = []
                 continue
-            x, y, _t = map(float, line.split(","))
-            cur.append((x, -y))
-    if cur:
-        S.append(np.array(cur))
-    return S
+            x, y, _ = map(float, line.split(","))
+            current.append((x, -y))
+    if current:
+        strokes.append(np.array(current))
+    return strokes
 
 
-def omniglot(bank: GlyphBank, step: float):
-    why = collections.Counter()
-    out = []
-    for alpha, letters, own in (("Latin", LATIN, True), ("Greek", GREEK, False)):
-        ext = extents(bank, letters, own)
-        folders = sorted(os.listdir(os.path.join(OMNIGLOT, alpha)))
-        assert len(folders) == len(letters), (alpha, len(folders))
-        for folder, ch in zip(folders, letters):
-            if ch not in ext:
-                why["no extent"] += 1
+def place_on_extent(strokes: list[np.ndarray], extent: tuple[float, float], point_spacing: float) -> list[np.ndarray]:
+    """The drawing scaled to span the extent's (top, bottom), left edge at 0, resampled to
+    `point_spacing` and smoothed."""
+    top, bottom = extent
+    points = np.concatenate(strokes)
+    scale = (bottom - top) / np.ptp(points[:, 1])
+    y_min, x_min = points[:, 1].min(), points[:, 0].min()
+    return [smooth_stroke(resample_stroke(np.c_[(stroke[:, 0] - x_min) * scale, (stroke[:, 1] - y_min) * scale + top],
+                                          point_spacing)) for stroke in strokes]
+
+
+def load_omniglot_letters(bank: GlyphBank, point_spacing: float):
+    """(samples, drop reasons): Omniglot's Latin and Greek letters, each drawer a writer."""
+    drop_reasons = collections.Counter()
+    samples = []
+    for alphabet, letters, extents in (("Latin", OMNIGLOT_LATIN, measure_own_extents(bank, OMNIGLOT_LATIN)),
+                                       ("Greek", OMNIGLOT_GREEK, measure_built_extents(bank, OMNIGLOT_GREEK))):
+        folders = sorted(os.listdir(os.path.join(OMNIGLOT_DIR, alphabet)))
+        assert len(folders) == len(letters), (alphabet, len(folders))
+        for folder, char in zip(folders, letters):
+            if char not in extents:
+                drop_reasons["no extent"] += 1
                 continue
-            top, bottom = ext[ch]
-            for f in sorted(glob.glob(os.path.join(OMNIGLOT, alpha, folder, "*.txt"))):
-                drawer = int(os.path.basename(f)[:-4].split("_")[1])
-                S = [s for s in read_omniglot(f) if len(s)]
-                if not S:
-                    why["empty"] += 1
+            for path in sorted(glob.glob(os.path.join(OMNIGLOT_DIR, alphabet, folder, "*.txt"))):
+                drawer = int(os.path.basename(path)[:-4].split("_")[1])
+                strokes = [stroke for stroke in load_omniglot_strokes(path) if len(stroke)]
+                if not strokes:
+                    drop_reasons["empty"] += 1
                     continue
-                pts = np.concatenate(S)
-                h = np.ptp(pts[:, 1])
-                if h < 1e-6:
-                    why["flat"] += 1
+                if np.ptp(np.concatenate(strokes)[:, 1]) < 1e-6:
+                    drop_reasons["flat"] += 1
                     continue
-                k = (bottom - top) / h
-                y0, x0 = pts[:, 1].min(), pts[:, 0].min()
-                S = [smooth(resample(np.c_[(s[:, 0] - x0) * k, (s[:, 1] - y0) * k + top], step)) for s in S]
-                if sum(len(s) for s in S) > D.MAX_POINTS:
-                    why["too long"] += 1
+                strokes = place_on_extent(strokes, extents[char], point_spacing)
+                if sum(len(stroke) for stroke in strokes) > MAX_POINTS:
+                    drop_reasons["too long"] += 1
                     continue
-                out.append({"strokes": S, "char": ch, "writer": f"omg_{alpha.lower()}_{drawer:02d}",
-                            "split": "train", "source": "omniglot"})
-    return out, dict(why)
+                samples.append({"strokes": strokes, "char": char, "writer": f"omg_{alphabet.lower()}_{drawer:02d}",
+                                "split": "train", "source": "omniglot"})
+    return samples, dict(drop_reasons)
 
 
 # ---- build ----------------------------------------------------------------------------------------
-def build(out_npz: str = OUT_NPZ, out_json: str = OUT_JSON, device: str = "cpu") -> dict:
+def judge_samples(samples: list[dict], device: str):
+    """(reading per source, the samples judged extremely bad, is bad per sample): read by the
+    audit's fold recognizers, which never saw these writers."""
     from src.pipeline.audit import FoldEnsemble
-    t0 = time.time()
-    bank = GlyphBank()
-    step = uji_step(bank)
-    plc, plc_why, plc_factor = plucoll_letters(step)
-    omg, omg_why = omniglot(bank, step)
-    samples = plc + omg
-    print(f"{len(plc)} PluColl letters, {len(omg)} Omniglot letters (UJI point spacing {step:.1f}) "
-          f"[{time.time() - t0:.0f}s]", flush=True)
-    # read by recognizers that never saw these writers
-    ens = FoldEnsemble(device)
-    imgs = np.stack([(rz.rasterise(s["strokes"], CAP) * 255).astype(np.uint8) for s in samples])
-    p_own, read_as, bad = ens.verdicts(imgs, [s["char"] for s in samples])
+    ensemble = FoldEnsemble(device)
+    images = np.stack([rz.draw_image(sample["strokes"], CAP_HEIGHT) for sample in samples])
+    label_probabilities, read_as, is_bad = ensemble.judge_images(images, [sample["char"] for sample in samples])
     reading = {}
-    for src in SOURCES:
-        m = np.array([s["source"] == src for s in samples])
-        if m.any():
-            reading[src] = {"samples": int(m.sum()),
-                            "strict": round(float(np.mean([read_as[k] == samples[k]["char"] for k in np.flatnonzero(m)])), 4),
-                            "label_group_p_over_half": round(float(np.mean(p_own[m] >= 0.5)), 4),
-                            "extremely_bad": int(bad[m].sum())}
-    dropped_bad = [{"writer": s["writer"], "char": s["char"], "source": s["source"], "p_label": round(float(p_own[k]), 4),
-                    "read_as": read_as[k]} for k, s in enumerate(samples) if bad[k]]
-    samples = [s for k, s in enumerate(samples) if not bad[k]]
-    N = len(samples)
-    P = np.zeros((N, D.MAX_POINTS, 2), np.float32)
-    SI = np.full((N, D.MAX_POINTS), -1, np.int16)
-    n = np.zeros(N, np.int32)
-    for k, s in enumerate(samples):
-        p = np.concatenate(s["strokes"])
-        p[:, 0] -= p[:, 0].min()
-        n[k] = len(p)
-        P[k, : n[k]] = p
-        SI[k, : n[k]] = np.repeat(np.arange(len(s["strokes"])), [len(q) for q in s["strokes"]])
-    chars = sorted({s["char"] for s in samples})
-    writers = sorted({s["writer"] for s in samples})
-    c2i, w2i = {c: i for i, c in enumerate(chars)}, {w: i for i, w in enumerate(writers)}
-    np.savez_compressed(out_npz, pts=P, sids=SI, n=n,
-                        char=np.array([c2i[s["char"]] for s in samples], np.int32),
-                        writer=np.array([w2i[s["writer"]] for s in samples], np.int32))
-    with open(out_npz, "rb") as f:
-        digest = hashlib.sha256(f.read()).hexdigest()
-    split = {s["writer"]: s["split"] for s in samples}
-    by = collections.Counter((s["source"], s["split"]) for s in samples)
-    meta = {"manifest": {"built": time.strftime("%Y-%m-%d"), "sources": SOURCES, "samples": N, "npz_sha256": digest,
-                         "per_source_split": {f"{a}/{b}": v for (a, b), v in sorted(by.items())},
-                         "uji_point_spacing": step, "plucoll_thinning": plc_factor,
-                         "dropped": {"plucoll": plc_why, "omniglot": omg_why, "extremely_bad": len(dropped_bad)},
-                         "reading": reading, "per_writer_char_max": PER_WC},
+    for source in SOURCES:
+        is_from_source = np.array([sample["source"] == source for sample in samples])
+        if is_from_source.any():
+            reading[source] = {
+                "samples": int(is_from_source.sum()),
+                "strict": round(float(np.mean([read_as[index] == samples[index]["char"]
+                                               for index in np.flatnonzero(is_from_source)])), 4),
+                "label_group_p_over_half": round(float(np.mean(label_probabilities[is_from_source] >= 0.5)), 4),
+                "extremely_bad": int(is_bad[is_from_source].sum())}
+    dropped = [{"writer": sample["writer"], "char": sample["char"], "source": sample["source"],
+                "p_label": round(float(label_probabilities[index]), 4), "read_as": read_as[index]}
+               for index, sample in enumerate(samples) if is_bad[index]]
+    return reading, dropped, is_bad
+
+
+def build(out_npz: str = OUT_NPZ, device: str = "cpu") -> dict:
+    """Cut, read and save the extra samples (out_npz and its .json); returns the json's contents."""
+    started = time.time()
+    bank = GlyphBank()
+    point_spacing = measure_uji_point_spacing(bank)
+    plucoll, plucoll_drops, plucoll_thinning = cut_plucoll_letters(point_spacing)
+    omniglot, omniglot_drops = load_omniglot_letters(bank, point_spacing)
+    samples = plucoll + omniglot
+    print(f"{len(plucoll)} PluColl letters, {len(omniglot)} Omniglot letters (UJI point spacing {point_spacing:.1f}) "
+          f"[{time.time() - started:.0f}s]", flush=True)
+    reading, dropped_bad, is_bad = judge_samples(samples, device)
+    samples = [sample for index, sample in enumerate(samples) if not is_bad[index]]
+    chars, writers, digest = save_labelled_samples([{**sample, "strokes": align_left(sample["strokes"])} for sample in samples],
+                                                   out_npz)
+    split = {sample["writer"]: sample["split"] for sample in samples}
+    by_source_split = collections.Counter((sample["source"], sample["split"]) for sample in samples)
+    info = {"manifest": {"built": time.strftime("%Y-%m-%d"), "sources": SOURCES, "samples": len(samples),
+                         "npz_sha256": digest,
+                         "per_source_split": {f"{source}/{split_name}": count
+                                              for (source, split_name), count in sorted(by_source_split.items())},
+                         "uji_point_spacing": point_spacing, "plucoll_thinning": plucoll_thinning,
+                         "dropped": {"plucoll": plucoll_drops, "omniglot": omniglot_drops,
+                                     "extremely_bad": len(dropped_bad)},
+                         "reading": reading, "per_writer_char_max": MAX_PER_WRITER_CHAR},
             "chars": chars, "writers": writers, "split": split,
-            "source": {w: next(s["source"] for s in samples if s["writer"] == w) for w in writers},
+            "source": {writer: next(sample["source"] for sample in samples if sample["writer"] == writer)
+                       for writer in writers},
             "extremely_bad": dropped_bad}
-    with open(out_json, "w") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=1)
-    print(f"{N} samples kept from {len(writers)} writers; read by the fold recognizers: {reading}; "
-          f"{dict(by)} [{time.time() - t0:.0f}s]")
-    return meta
+    with open(json_path_for(out_npz), "w") as file:
+        json.dump(info, file, ensure_ascii=False, indent=1)
+    print(f"{len(samples)} samples kept from {len(writers)} writers; read by the fold recognizers: {reading}; "
+          f"{dict(by_source_split)} [{time.time() - started:.0f}s]")
+    return info
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--device", default="cpu")
+    build(device=parser.parse_args().device)
 
 
 if __name__ == "__main__":
-    import argparse
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--device", default="cpu")
-    build(device=ap.parse_args().device)
+    main()

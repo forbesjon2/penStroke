@@ -23,8 +23,13 @@ import json
 import os
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-OUT = os.path.join(ROOT, "data", "symbols", "hershey.json")
+from src.paths import SYMBOLS_DIR
+
+OUT_PATH = os.path.join(SYMBOLS_DIR, "hershey.json")
+ACKNOWLEDGEMENT = ("The Hershey Fonts were originally created by Dr. A. V. Hershey while "
+                   "working at the U. S. National Bureau of Standards. The format of the "
+                   "Font data in this distribution was originally created by James Hurt, "
+                   "Cognition, Inc., 900 Technology Park Drive, Billerica, MA 01821.")
 
 # unicode char -> (Hershey font, ASCII code that font maps the glyph to)
 GLYPHS = {
@@ -49,38 +54,35 @@ GLYPHS = {
 }
 
 
-def main(site_packages: str) -> None:
+def convert_glyph(glyph) -> list:
+    """A Hershey glyph's strokes in cap heights: y down, baseline 0, ink left edge at x = 0."""
+    baseline, cap_line = glyph.base_line, glyph.cap_line           # Hershey: y down, cap above base
+    cap_height = float(baseline - cap_line)
+    strokes = [[[float(x), float(y)] for x, y in stroke] for stroke in glyph.strokes if len(stroke) >= 1]
+    left = min(point[0] for stroke in strokes for point in stroke)
+    return [[[round((x - left) / cap_height, 4), round((y - baseline) / cap_height, 4)] for x, y in stroke]
+            for stroke in strokes]
+
+
+def save_hershey_glyphs(site_packages: str) -> None:
+    """Save GLYPHS from the HersheyFonts package found on site_packages to OUT_PATH."""
     sys.path.insert(0, site_packages)
     from HersheyFonts import HersheyFonts
 
     fonts: dict[str, HersheyFonts] = {}
-    out = {}
-    for ch, (font, code) in GLYPHS.items():
+    glyphs = {}
+    for char, (font, code) in GLYPHS.items():
         if font not in fonts:
             fonts[font] = HersheyFonts()
             fonts[font].load_default_font(font)
-        g = next(iter(fonts[font].glyphs_for_text(code)))
-        base, cap = g.base_line, g.cap_line           # Hershey: y down, cap above base
-        h = float(base - cap)
-        strokes = [[[float(x), float(y)] for x, y in s] for s in g.strokes if len(s) >= 1]
-        xs = [p[0] for s in strokes for p in s]
-        x0 = min(xs)
-        out[ch] = {
-            "font": font, "code": code,
-            "strokes": [[[round((x - x0) / h, 4), round((y - base) / h, 4)] for x, y in s] for s in strokes],
-        }
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    with open(OUT, "w") as f:
-        json.dump({
-            "acknowledgement": "The Hershey Fonts were originally created by Dr. A. V. Hershey while "
-                               "working at the U. S. National Bureau of Standards. The format of the "
-                               "Font data in this distribution was originally created by James Hurt, "
-                               "Cognition, Inc., 900 Technology Park Drive, Billerica, MA 01821.",
-            "units": "y down, baseline 0, cap height 1, ink left edge at x=0",
-            "glyphs": out,
-        }, f, ensure_ascii=False, indent=0)
-    print(f"wrote {len(out)} glyphs to {OUT}")
+        glyph = next(iter(fonts[font].glyphs_for_text(code)))
+        glyphs[char] = {"font": font, "code": code, "strokes": convert_glyph(glyph)}
+    os.makedirs(os.path.dirname(OUT_PATH), exist_ok=True)
+    with open(OUT_PATH, "w") as file:
+        json.dump({"acknowledgement": ACKNOWLEDGEMENT, "units": "y down, baseline 0, cap height 1, ink left edge at x=0",
+                   "glyphs": glyphs}, file, ensure_ascii=False, indent=0)
+    print(f"wrote {len(glyphs)} glyphs to {OUT_PATH}")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    save_hershey_glyphs(sys.argv[1])

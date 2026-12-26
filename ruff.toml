@@ -1,0 +1,15 @@
+[lint.flake8-bugbear]
+# frozen dataclasses: one shared default instance is safe
+extend-immutable-calls = [
+    "src.write_options.WriteOptions",
+    "src.eval.render.AnimationSettings",
+    "src.eval.render.SvgSettings",
+    "src.eval.recognizer.TrainingSettings",
+    "src.glyphbank.compositor.Drift",
+    "src.glyphbank.symbols.ArrowStyle",
+    "src.glyphbank.symbols.GlyphRequest",
+    "src.pipeline.audit.BadSampleRule",
+    "src.v2.char_data.SamplingShares",
+    "src.v2.derive.DeriveSettings",
+    "src.v2.reader.FormVariation",
+]

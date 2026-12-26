@@ -9,9 +9,8 @@ import argparse
 import json
 import os
 
-from src.glyphbank.bank import SUPPORTED, GlyphBank
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from src.glyphbank.bank import CORE_CHARS, GlyphBank
+from src.paths import RESULTS_DIR
 
 HTML = """<!doctype html>
 <meta charset="utf-8">
@@ -63,30 +62,36 @@ wSel.value = DATA.writers[0]; render();
 """
 
 
-def build_viewer(out_path: str, n_writers: int = 8) -> str:
-    bank = GlyphBank()
-    writers = sorted({m["writer"] for m in bank.meta if m["writer"].startswith("trn_UJI")})[:n_writers]
+def collect_samples(bank: GlyphBank, writers: list[str]) -> list[dict]:
+    """The writers' samples of core characters, as the page's JSON wants them."""
     samples = []
-    for i, m in enumerate(bank.meta):
-        if m["writer"] not in writers or m["char"] not in SUPPORTED:
+    for index, sample in enumerate(bank.samples):
+        if sample["writer"] not in writers or sample["char"] not in CORE_CHARS:
             continue
-        n = m["n_points"]
-        pts = bank.pts[i, :n]
-        sids = bank.stroke_ids[i, :n]
-        strokes = [[list(map(float, p)) for p in pts[sids == s]] for s in range(int(sids.max()) + 1)]
-        samples.append({"w": m["writer"], "c": m["char"], "rep": m["rep"], "strokes": strokes})
-    chars = sorted({s["c"] for s in samples})
+        points, stroke_ids = bank.get_sample_points(index), bank.get_sample_stroke_ids(index)
+        strokes = [[list(map(float, point)) for point in points[stroke_ids == stroke]]
+                   for stroke in range(int(stroke_ids.max()) + 1)]
+        samples.append({"w": sample["writer"], "c": sample["char"], "rep": sample["rep"], "strokes": strokes})
+    return samples
+
+
+def save_viewer(out_path: str, writer_count: int = 8) -> str:
+    """Write the viewer page for the first writer_count UJI train writers to out_path."""
+    bank = GlyphBank()
+    writers = sorted({sample["writer"] for sample in bank.samples if sample["writer"].startswith("trn_UJI")})[:writer_count]
+    samples = collect_samples(bank, writers)
+    chars = sorted({sample["c"] for sample in samples})
     data = json.dumps({"writers": writers, "chars": chars, "samples": samples})
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    with open(out_path, "w") as fh:
-        fh.write(HTML.format(data=data))   # the template doubles its literal braces for format()
+    with open(out_path, "w") as file:
+        file.write(HTML.format(data=data))   # the template doubles its literal braces for format()
     print(f"wrote {out_path}: {len(samples)} samples, {len(writers)} writers")
     return out_path
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=os.path.join(ROOT, "results", "viewer.html"))
-    ap.add_argument("--writers", type=int, default=8)
-    args = ap.parse_args()
-    build_viewer(args.out, args.writers)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", default=os.path.join(RESULTS_DIR, "viewer.html"))
+    parser.add_argument("--writers", type=int, default=8)
+    args = parser.parse_args()
+    save_viewer(args.out, args.writers)

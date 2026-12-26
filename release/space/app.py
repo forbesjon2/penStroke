@@ -17,10 +17,11 @@ import tempfile
 import gradio as gr
 from huggingface_hub import hf_hub_download
 
-from src.eval.legibility import writers_of
-from src.eval.render import animate, animated_svg
+from src.eval.legibility import list_split_writers
+from src.eval.render import AnimationSettings, SvgSettings, build_animated_svg, save_gif
 from src.glyphbank.bank import get_bank
 from src.hws import write
+from src.write_options import WriteOptions
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MODEL_REPO = "forbesjon2/penstroke"
@@ -57,33 +58,34 @@ def download_models() -> dict[str, str]:
     return labelled
 
 
-def writer_choices() -> list[tuple[str, str]]:
+def list_writer_choices() -> list[tuple[str, str]]:
     """(label, writer id) for every writer: letter writers first, the ones no model saw marked."""
-    unseen = set(writers_of("test", letters=False))
-    letter_writers = set(writers_of("train")) | set(writers_of("val")) | set(writers_of("test"))
+    unseen = set(list_split_writers("test", has_letters=False))
+    letter_writers = {writer for split in ("train", "val", "test") for writer in list_split_writers(split)}
 
-    def label(writer: str) -> str:
+    def get_label(writer: str) -> str:
         kind = "letters" if writer in letter_writers else "digits only in the glyph bank"
         return f"{writer} ({kind}{', never seen in training' if writer in unseen else ''})"
     writers = sorted(get_bank().writers, key=lambda writer: (writer not in letter_writers, writer))
-    return [(label(writer), writer) for writer in writers]
+    return [(get_label(writer), writer) for writer in writers]
 
 
 MODEL_PATHS = download_models()
 
 
-def drawing_html(run: dict, playback_speed: float) -> str:
+def build_drawing_html(run: dict, playback_speed: float) -> str:
     """The run as an animated SVG in an <img>: each new image starts its own clock, so the pen
     always starts from the beginning (Gradio patches HTML in place, and an inline <svg> it
     patched kept the old one's clock: strokes appeared half drawn)."""
-    svg = animated_svg(run, speed=playback_speed).encode()
+    svg = build_animated_svg(run, SvgSettings(speed=playback_speed)).encode()
     source = "data:image/svg+xml;base64," + base64.b64encode(svg).decode()
     return f'<img class="penstroke" alt="the text, handwritten" src="{source}" style="width:100%;max-width:1100px">'
 
 
 def write_text(text: str, writer: str, model_label: str, neatness: float, seed: float,
                playback_speed: float) -> tuple[str, dict, str]:
-    """(the animated writing as HTML, the run for the GIF button, a JSON file of the strokes)."""
+    """(the animated writing as HTML, the run for the GIF button, a JSON file of the strokes).
+    Gradio passes each input box as its own argument, hence six."""
     text = (text or "").strip()
     if not text:
         raise gr.Error("Type something to write.")
@@ -91,24 +93,26 @@ def write_text(text: str, writer: str, model_label: str, neatness: float, seed: 
         raise gr.Error(f"Up to {MAX_TEXT_LENGTH} characters at a time, please.")
     try:
         if model_label == GLYPH_BANK:
-            run = write(text, style=writer, seed=int(seed), neatness=neatness, backend="glyphbank")
+            options = WriteOptions(style=writer, seed=int(seed), neatness=neatness, backend="glyphbank")
         else:
-            run = write(text, style=writer, seed=int(seed), neatness=neatness, backend="v2",
-                        checkpoint=MODEL_PATHS[model_label])
+            options = WriteOptions(style=writer, seed=int(seed), neatness=neatness, backend="v2",
+                                   checkpoint=MODEL_PATHS[model_label])
+        run = write(text, options)
     except (ValueError, KeyError) as error:
         raise gr.Error(f"Can't write that: {error}") from None
     strokes_path = os.path.join(tempfile.mkdtemp(), "penstroke-strokes.json")
-    with open(strokes_path, "w") as f:
+    with open(strokes_path, "w") as file:
         json.dump({"text": text, "writer": writer, "model": model_label, "seed": int(seed), "neatness": neatness,
-                   "strokes": run["strokes"], "units": "font units, baseline 0, y down; t in seconds"}, f)
-    return drawing_html(run, playback_speed), {"strokes": run["strokes"], "speed": playback_speed}, strokes_path
+                   "strokes": run["strokes"], "units": "font units, baseline 0, y down; t in seconds"}, file)
+    return build_drawing_html(run, playback_speed), {"strokes": run["strokes"], "speed": playback_speed}, strokes_path
 
 
-def make_gif(run: dict | None) -> str:
+def save_run_gif(run: dict | None) -> str:
+    """Save the last run as a GIF at its playback speed; its path for the download box."""
     if not run or not run.get("strokes"):
         raise gr.Error("Write something first.")
     path = os.path.join(tempfile.mkdtemp(), "penstroke.gif")
-    return animate(run, path, speed=run.get("speed", 1.0))
+    return save_gif(run, path, AnimationSettings(speed=run.get("speed", 1.0)))
 
 
 with gr.Blocks(title="Penstroke: handwriting as pen strokes") as demo:
@@ -123,7 +127,7 @@ with gr.Blocks(title="Penstroke: handwriting as pen strokes") as demo:
         with gr.Column(scale=3):
             text_box = gr.Textbox(label="Text", value=r"x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}", max_lines=1)
             with gr.Row():
-                writer_box = gr.Dropdown(writer_choices(), value=DEFAULT_WRITER, label="Writer")
+                writer_box = gr.Dropdown(list_writer_choices(), value=DEFAULT_WRITER, label="Writer")
                 model_box = gr.Dropdown([*MODEL_PATHS, GLYPH_BANK], value=next(iter(MODEL_PATHS)), label="Model")
             with gr.Row():
                 neatness_box = gr.Slider(0, 1, value=0.7, step=0.05, label="Neatness (variety ↔ tidiness)")
@@ -145,7 +149,7 @@ with gr.Blocks(title="Penstroke: handwriting as pen strokes") as demo:
     inputs = [text_box, writer_box, model_box, neatness_box, seed_box, speed_box]
     write_button.click(write_text, inputs, [drawing, last_run, strokes_file])
     text_box.submit(write_text, inputs, [drawing, last_run, strokes_file])
-    gif_button.click(make_gif, [last_run], [gif_file])
+    gif_button.click(save_run_gif, [last_run], [gif_file])
     demo.load(write_text, inputs, [drawing, last_run, strokes_file])
 
 if __name__ == "__main__":

@@ -64,7 +64,7 @@ Trained only on **Tier A** (permissive) sources (`CREDITS.md`):
   a 20-component Gaussian mixture for the next move, told the kind of move
   (first point, pen-down step, jump); moves are scaled per kind. No timing
   head: strokes are timed with the speed model, as the bank times UJI.
-- **Length cap** (`src/v2/data.py`, `cap_for`): each character's cap is
+- **Length cap** (`src/v2/encoding.py`, `get_length_cap`): each character's cap is
   1.25 × the 99th percentile of its lengths, measured relative to each
   writer's point density (writers' tablets differ ~3× in points per stroke),
   times the writer's density. At the cap the character ends, whatever the

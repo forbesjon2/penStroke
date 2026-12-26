@@ -22,19 +22,19 @@ from __future__ import annotations
 
 import collections
 import glob
-import hashlib
 import json
 import os
 import re
+from dataclasses import dataclass
 from datetime import datetime
+from typing import NamedTuple
 
 import numpy as np
 
-from src.pipeline.normalize import TARGET_CAP, writer_split
+from src.paths import PROCESSED_DIR, RAW_DIR, file_sha256
+from src.pipeline.normalize import TARGET_CAP, split_writers
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-RAW = os.path.join(ROOT, "data", "raw", "plucoll")
-PROC = os.path.join(ROOT, "data", "processed")
+PLUCOLL_DIR = os.path.join(RAW_DIR, "plucoll")
 
 SOURCE = {
     "id": "plucoll-1994",
@@ -45,355 +45,451 @@ SOURCE = {
     "citation": "L. Schomaker. PluColl - The UNIPEN/NICI/HP data collection of Summer/Autumn 1994. "
                 "Zenodo, doi:10.5281/zenodo.7894283.",
 }
-HZ = 100.0
+SAMPLE_RATE_HZ = 100.0
 REORDER_LIFT = 0.15          # seconds between pieces whose order was changed (no real time exists)
 MAX_POINTS = 700             # same cap as the composed runs (attention memory is O(T^2))
-BASE = set("abcdehiklmnorstuvwxz")   # letters that sit on the baseline (f, g, j, p, q, y may not)
-ASC = set("bdhkl")
-XH = set("acemnorsuvwxz")
-LETTERS = re.compile(r"^[a-z]+$")
+BASELINE_LETTERS = set("abcdehiklmnorstuvwxz")   # letters that sit on the baseline (f, g, j, p, q, y may not)
+ASCENDER_LETTERS = set("bdhkl")
+X_HEIGHT_LETTERS = set("acemnorsuvwxz")
+LOWERCASE_WORD = re.compile(r"^[a-z]+$")
+MIN_LETTERS_FOR_SCALE = 20   # ascender and x-height letters a writer needs to be scaled
 
 
-def read_hwr(path: str) -> np.ndarray:
+def load_hwr_rows(path: str) -> np.ndarray:
     return np.loadtxt(path, dtype=np.float64, ndmin=2)
 
 
-def read_lbl(path: str) -> list[tuple[str, int, int]]:
-    out = []
+def load_labels(path: str) -> list[tuple[str, int, int]]:
+    """(token, first row, row count) per labelled piece, by first row; empty without a file."""
+    labels = []
     if not os.path.exists(path):
-        return out
-    with open(path, encoding="latin-1") as f:
-        for line in f:
-            p = line.split()
-            if len(p) >= 3:
-                out.append((p[0], int(p[1]), int(p[2])))
-    return sorted(out, key=lambda r: r[1])
+        return labels
+    with open(path, encoding="latin-1") as file:
+        for line in file:
+            fields = line.split()
+            if len(fields) >= 3:
+                labels.append((fields[0], int(fields[1]), int(fields[2])))
+    return sorted(labels, key=lambda label: label[1])
 
 
-def writer_styles() -> dict[str, str]:
+def load_writer_styles() -> dict[str, str]:
     """Self-declared .STYLE per writer (lower-case writer name -> CURSIVE / MIXED / PRINT)."""
-    out = {}
-    for d in glob.glob(os.path.join(RAW, "plucoll", "*", "")):
-        for dat in sorted(glob.glob(os.path.join(d, "*.dat"))):
-            with open(dat, encoding="latin-1") as fh:
-                for line in fh:
+    styles = {}
+    for folder in glob.glob(os.path.join(PLUCOLL_DIR, "plucoll", "*", "")):
+        writer = os.path.basename(folder.rstrip(os.sep)).lower()
+        for header in sorted(glob.glob(os.path.join(folder, "*.dat"))):
+            with open(header, encoding="latin-1") as file:
+                for line in file:
                     if line.startswith(".STYLE"):
-                        out[os.path.basename(d.rstrip(os.sep)).lower()] = line.split()[1].upper()
+                        styles[writer] = line.split()[1].upper()
                         break
-            if os.path.basename(d.rstrip(os.sep)).lower() in out:
+            if writer in styles:
                 break
-    return out
+    return styles
 
 
-def assign(word: str, rows: np.ndarray, labels) -> tuple[np.ndarray | None, str]:
-    """Letter index per row (-1 = pen up), or (None, reason)."""
-    down = rows[:, 2] > 0
-    n = len(rows)
-    L = len(word)
-    tokens = [(t, a, c) for t, a, c in labels if t not in ("_", "~")]
-    if any(len(t) != 1 for t, _, _ in tokens):
-        return None, "two-letter label"
-    owner = np.full(n, -1)
-    lo = np.full(L, np.inf)
-    hi = np.full(L, -np.inf)
-    ys = rows[down, 1]
-    xh = max(np.percentile(ys, 90) - np.percentile(ys, 10), 1.0) * 0.5 if len(ys) else 1.0
-    aside = []
-    k = -1
-    for t, a, c in tokens:
-        idx = np.arange(max(a, 0), min(a + c, n))
-        idx = idx[down[idx]] if len(idx) else idx
-        if len(idx) == 0:
-            continue
-        x0, x1 = rows[idx, 0].min(), rows[idx, 0].max()
-        nxt = k + 1 < L and word[k + 1] == t
-        same = k >= 0 and word[k] == t
-        if nxt and same:          # a doubled letter (gg) or a second stroke of this one
-            new = x0 > hi[k] - 0.3 * xh
-        elif nxt:
-            new = True
-        elif same:
-            new = False
+# ---- letters ----------------------------------------------------------------------------------
+def list_pen_down_runs(is_down: np.ndarray) -> list[np.ndarray]:
+    """The row indices of each pen-down stroke."""
+    runs = []
+    row, count = 0, len(is_down)
+    while row < count:
+        if is_down[row]:
+            start = row
+            while row < count and is_down[row]:
+                row += 1
+            runs.append(np.arange(start, row))
         else:
-            aside.append((t, idx, x0, x1))
-            continue
-        if new:
-            k += 1
-        owner[idx] = np.where(owner[idx] < 0, k, owner[idx])
-        lo[k], hi[k] = min(lo[k], x0), max(hi[k], x1)
-    if k != L - 1:
-        return None, "labels don't cover the word"
-    for t, idx, x0, x1 in aside:   # strokes made later (i dots, t bars): over the nearest such letter
-        cand = [j for j in range(L) if word[j] == t]
-        if not cand:
-            return None, "label not in word"
-        cx = (x0 + x1) / 2
-        j = min(cand, key=lambda j: max(lo[j] - cx, cx - hi[j], 0.0))
-        owner[idx] = np.where(owner[idx] < 0, j, owner[idx])
-    if (owner[down] >= 0).mean() < 0.6:
-        return None, "under 60% of the ink labelled"
-    # unlabelled pen-down rows: within a stroke, the next labelled letter (a lead-in), else the
-    # previous one (a tail); a stroke with no label at all goes with the letter it sits over
-    strokes = []
-    r = 0
-    while r < n:
-        if down[r]:
-            s = r
-            while r < n and down[r]:
-                r += 1
-            strokes.append(np.arange(s, r))
-        else:
-            r += 1
-    for st in strokes:
-        lab = owner[st]
-        if (lab >= 0).any():
-            nxt_lab = -1
-            for i in range(len(st) - 1, -1, -1):
-                if lab[i] >= 0:
-                    nxt_lab = lab[i]
-                elif nxt_lab >= 0:
-                    owner[st[i]] = nxt_lab
-            prev = -1
-            for i in range(len(st)):
-                if owner[st[i]] >= 0:
-                    prev = owner[st[i]]
-                else:
-                    owner[st[i]] = prev
-        else:
-            p = rows[st, :2]
-            travel = np.hypot(*np.diff(p, axis=0).T).sum() if len(p) > 1 else 0.0
-            if travel > 1.5 * xh:
-                return None, "long unlabelled stroke"
-            cx = p[:, 0].mean()
-            owner[st] = min(range(L), key=lambda j: max(lo[j] - cx, cx - hi[j], 0.0))
-    if len(np.unique(owner[down])) != L:
-        return None, "a letter with no ink of its own (overlapping labels)"
-    return owner, ""
+            row += 1
+    return runs
 
 
-def build_run(rows: np.ndarray, owner: np.ndarray):
-    """Pieces in text order -> pts (tablet units, y down), letter per point, piece ids, times, and
-    per point whether its piece is a whole pen-down stroke (not cut out of a joined one)."""
-    down = rows[:, 2] > 0
-    pieces = []                                       # (letter, rows)
-    r, n = 0, len(rows)
-    while r < n:
-        if down[r]:
-            s = r
-            while r + 1 < n and down[r + 1] and owner[r + 1] == owner[s]:
-                r += 1
-            pieces.append((int(owner[s]), np.arange(s, r + 1)))
-        r += 1
-    order = sorted(range(len(pieces)), key=lambda i: (pieces[i][0], pieces[i][1][0]))
-    pts, cop, sid, ts, whole = [], [], [], [], []
-    t_cursor, last_row = 0.0, None
-    for new_id, i in enumerate(order):
-        letter, idx = pieces[i]
+def get_distance_to_letter(center_x: float, lefts: np.ndarray, rights: np.ndarray, letter: int) -> float:
+    return max(lefts[letter] - center_x, center_x - rights[letter], 0.0)
+
+
+class LetterAssigner:
+    """Works out which letter of a word each tablet row belongs to (-1 = pen up), from the
+    word's labels."""
+
+    def __init__(self, word: str, rows: np.ndarray):
+        self.word, self.rows = word, rows
+        self.is_down = rows[:, 2] > 0
+        self.owner = np.full(len(rows), -1)
+        self.lefts = np.full(len(word), np.inf)
+        self.rights = np.full(len(word), -np.inf)
+        ys = rows[self.is_down, 1]
+        self.half_x_height = max(np.percentile(ys, 90) - np.percentile(ys, 10), 1.0) * 0.5 if len(ys) else 1.0
+
+    def assign(self, labels) -> tuple[np.ndarray | None, str]:
+        """Letter index per row, or (None, why the word is dropped)."""
+        tokens = [(token, first, count) for token, first, count in labels if token not in ("_", "~")]
+        if any(len(token) != 1 for token, _, _ in tokens):
+            return None, "two-letter label"
+        set_aside, last_letter = self.assign_in_order(tokens)
+        if last_letter != len(self.word) - 1:
+            return None, "labels don't cover the word"
+        reason = self.assign_set_aside(set_aside)
+        if reason:
+            return None, reason
+        if (self.owner[self.is_down] >= 0).mean() < 0.6:
+            return None, "under 60% of the ink labelled"
+        reason = self.assign_unlabelled()
+        if reason:
+            return None, reason
+        if len(np.unique(self.owner[self.is_down])) != len(self.word):
+            return None, "a letter with no ink of its own (overlapping labels)"
+        return self.owner, ""
+
+    def assign_in_order(self, tokens) -> tuple[list, int]:
+        """Label pieces that fit the word's next letter or the current one; the others are set
+        aside (strokes made later). Returns (set aside, the last letter reached)."""
+        word, rows, letter = self.word, self.rows, -1
+        set_aside = []
+        for token, first, count in tokens:
+            indices = np.arange(max(first, 0), min(first + count, len(rows)))
+            indices = indices[self.is_down[indices]] if len(indices) else indices
+            if len(indices) == 0:
+                continue
+            left, right = rows[indices, 0].min(), rows[indices, 0].max()
+            is_next = letter + 1 < len(word) and word[letter + 1] == token
+            is_same = letter >= 0 and word[letter] == token
+            if is_next and is_same:          # a doubled letter (gg) or a second stroke of this one
+                is_new = left > self.rights[letter] - 0.3 * self.half_x_height
+            elif is_next:
+                is_new = True
+            elif is_same:
+                is_new = False
+            else:
+                set_aside.append((token, indices, left, right))
+                continue
+            if is_new:
+                letter += 1
+            self.owner[indices] = np.where(self.owner[indices] < 0, letter, self.owner[indices])
+            self.lefts[letter], self.rights[letter] = min(self.lefts[letter], left), max(self.rights[letter], right)
+        return set_aside, letter
+
+    def assign_set_aside(self, set_aside) -> str:
+        """Strokes made later (i dots, t bars): over the nearest such letter. Why not, or ""."""
+        for token, indices, left, right in set_aside:
+            candidates = [letter for letter in range(len(self.word)) if self.word[letter] == token]
+            if not candidates:
+                return "label not in word"
+            center_x = (left + right) / 2
+            nearest = min(candidates, key=lambda letter: get_distance_to_letter(center_x, self.lefts, self.rights, letter))
+            self.owner[indices] = np.where(self.owner[indices] < 0, nearest, self.owner[indices])
+        return ""
+
+    def assign_unlabelled(self) -> str:
+        """Unlabelled pen-down rows: within a stroke, the next labelled letter (a lead-in), else
+        the previous one (a tail); a stroke with no label at all goes with the letter it sits
+        over. Why not, or ""."""
+        owner = self.owner
+        for stroke in list_pen_down_runs(self.is_down):
+            letters = owner[stroke]
+            if (letters >= 0).any():
+                next_letter = -1
+                for index in range(len(stroke) - 1, -1, -1):
+                    if letters[index] >= 0:
+                        next_letter = letters[index]
+                    elif next_letter >= 0:
+                        owner[stroke[index]] = next_letter
+                previous_letter = -1
+                for index in range(len(stroke)):
+                    if owner[stroke[index]] >= 0:
+                        previous_letter = owner[stroke[index]]
+                    else:
+                        owner[stroke[index]] = previous_letter
+            else:
+                points = self.rows[stroke, :2]
+                travel = np.hypot(*np.diff(points, axis=0).T).sum() if len(points) > 1 else 0.0
+                if travel > 1.5 * self.half_x_height:
+                    return "long unlabelled stroke"
+                center_x = points[:, 0].mean()
+                owner[stroke] = min(range(len(self.word)),
+                                    key=lambda letter: get_distance_to_letter(center_x, self.lefts, self.rights, letter))
+        return ""
+
+
+# ---- runs ---------------------------------------------------------------------------------------
+class WordRun(NamedTuple):
+    """Points (tablet units, y down), letter per point, piece ids, times, and per point whether its
+    piece is a whole pen-down stroke (not cut out of a joined one)."""
+    points: np.ndarray
+    char_of_point: np.ndarray
+    stroke_ids: np.ndarray
+    times: np.ndarray
+    is_whole: np.ndarray
+
+
+def list_pieces(is_down: np.ndarray, owner: np.ndarray) -> list[tuple[int, np.ndarray]]:
+    """(letter, rows) of each pen-down run of one letter, in writing order."""
+    pieces = []
+    row, count = 0, len(is_down)
+    while row < count:
+        if is_down[row]:
+            start = row
+            while row + 1 < count and is_down[row + 1] and owner[row + 1] == owner[start]:
+                row += 1
+            pieces.append((int(owner[start]), np.arange(start, row + 1)))
+        row += 1
+    return pieces
+
+
+def build_word_run(rows: np.ndarray, owner: np.ndarray) -> WordRun:
+    """The word's pieces in text order, timed: real time between pieces that keep their order."""
+    is_down = rows[:, 2] > 0
+    count = len(rows)
+    pieces = list_pieces(is_down, owner)
+    order = sorted(range(len(pieces)), key=lambda index: (pieces[index][0], pieces[index][1][0]))
+    points, char_of_point, stroke_ids, times, is_whole = [], [], [], [], []
+    time_cursor, last_row = 0.0, None
+    for new_id, index in enumerate(order):
+        letter, indices = pieces[index]
         if last_row is None:
             gap = 0.0
-        elif idx[0] > last_row:
-            gap = (idx[0] - last_row) / HZ            # real time, pen lift included
+        elif indices[0] > last_row:
+            gap = (indices[0] - last_row) / SAMPLE_RATE_HZ            # real time, pen lift included
         else:
             gap = REORDER_LIFT
-        t = t_cursor + gap + (idx - idx[0]) / HZ
-        pts.append(np.c_[rows[idx, 0], -rows[idx, 1]])
-        cop.append(np.full(len(idx), letter))
-        sid.append(np.full(len(idx), new_id))
-        ts.append(t)
-        whole.append(np.full(len(idx), (idx[0] == 0 or not down[idx[0] - 1]) and
-                             (idx[-1] == n - 1 or not down[idx[-1] + 1])))
-        t_cursor, last_row = t[-1], idx[-1]
-    return (np.concatenate(pts), np.concatenate(cop), np.concatenate(sid), np.concatenate(ts),
-            np.concatenate(whole))
+        piece_times = time_cursor + gap + (indices - indices[0]) / SAMPLE_RATE_HZ
+        points.append(np.c_[rows[indices, 0], -rows[indices, 1]])
+        char_of_point.append(np.full(len(indices), letter))
+        stroke_ids.append(np.full(len(indices), new_id))
+        times.append(piece_times)
+        is_whole.append(np.full(len(indices), (indices[0] == 0 or not is_down[indices[0] - 1])
+                                and (indices[-1] == count - 1 or not is_down[indices[-1] + 1])))
+        time_cursor, last_row = piece_times[-1], indices[-1]
+    return WordRun(np.concatenate(points), np.concatenate(char_of_point), np.concatenate(stroke_ids),
+                   np.concatenate(times), np.concatenate(is_whole))
 
 
-def baseline_fit(pts: np.ndarray, cop: np.ndarray, word: str):
-    """Baseline as a line y = a + b x (y down) through the bottoms of baseline letters."""
+def fit_baseline(points: np.ndarray, char_of_point: np.ndarray, word: str):
+    """Baseline as a line y = offset + slope x (y down) through the bottoms of baseline letters:
+    (offset, slope), or None."""
     xs, ys = [], []
-    for j, ch in enumerate(word):
-        if ch in BASE and (cop == j).any():
-            p = pts[cop == j]
-            xs.append(p[:, 0].mean())
-            ys.append(np.percentile(p[:, 1], 92))
+    for index, char in enumerate(word):
+        if char in BASELINE_LETTERS and (char_of_point == index).any():
+            letter_points = points[char_of_point == index]
+            xs.append(letter_points[:, 0].mean())
+            ys.append(np.percentile(letter_points[:, 1], 92))
     if not xs:
         return None
     xs, ys = np.array(xs), np.array(ys)
     if len(xs) >= 3 and np.ptp(xs) > 0:
-        b, a = np.polyfit(xs, ys, 1)
-        resid = ys - (a + b * xs)
-        keep = np.abs(resid) <= max(2.5 * np.median(np.abs(resid)), 1e-6)
-        if keep.sum() >= 3:
-            b, a = np.polyfit(xs[keep], ys[keep], 1)
-        b = float(np.clip(b, -0.18, 0.18))
-        a = float(np.median(ys - b * xs))
+        slope, offset = np.polyfit(xs, ys, 1)
+        residuals = ys - (offset + slope * xs)
+        is_kept = np.abs(residuals) <= max(2.5 * np.median(np.abs(residuals)), 1e-6)
+        if is_kept.sum() >= 3:
+            slope, offset = np.polyfit(xs[is_kept], ys[is_kept], 1)
+        slope = float(np.clip(slope, -0.18, 0.18))
+        offset = float(np.median(ys - slope * xs))
     else:
-        b, a = 0.0, float(np.median(ys))
-    return a, b
+        slope, offset = 0.0, float(np.median(ys))
+    return offset, slope
 
 
-def level(pts: np.ndarray, a: float, b: float) -> np.ndarray:
+def level_on_baseline(points: np.ndarray, offset: float, slope: float) -> np.ndarray:
     """Rotate so the baseline is horizontal, then put it at y = 0 (y down)."""
-    th = np.arctan(b)
-    c, s = np.cos(-th), np.sin(-th)
-    x, y = pts[:, 0], pts[:, 1] - a
-    return np.c_[c * x - s * y, s * x + c * y]
+    angle = np.arctan(slope)
+    cosine, sine = np.cos(-angle), np.sin(-angle)
+    x, y = points[:, 0], points[:, 1] - offset
+    return np.c_[cosine * x - sine * y, sine * x + cosine * y]
 
 
-def target_heights() -> tuple[float, float]:
+def measure_target_heights() -> tuple[float, float]:
     """Median height above the baseline of ascender letters (b d h k l) and of x-height letters in
     the UJI samples, in font units: PluColl writers are scaled to the same proportions."""
-    with open(os.path.join(PROC, "meta.json")) as f:
-        meta = json.load(f)
-    pts = np.load(os.path.join(PROC, "dataset.npz"))["pts"]
-    asc, xh = [], []
-    for i, m in enumerate(meta):
-        if m["source"].startswith("uji") and m["char"] in ASC | XH:
-            p = pts[i][~np.isnan(pts[i][:, 0])]
-            (asc if m["char"] in ASC else xh).append(-p[:, 1].min())
-    return float(np.median(asc)), float(np.median(xh))
+    with open(os.path.join(PROCESSED_DIR, "meta.json")) as file:
+        meta = json.load(file)
+    points = np.load(os.path.join(PROCESSED_DIR, "dataset.npz"))["pts"]
+    ascender_tops, x_height_tops = [], []
+    for index, sample in enumerate(meta):
+        if sample["source"].startswith("uji") and sample["char"] in ASCENDER_LETTERS | X_HEIGHT_LETTERS:
+            sample_points = points[index][~np.isnan(points[index][:, 0])]
+            (ascender_tops if sample["char"] in ASCENDER_LETTERS else x_height_tops).append(-sample_points[:, 1].min())
+    return float(np.median(ascender_tops)), float(np.median(x_height_tops))
 
 
-def sha256(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+# ---- words ----------------------------------------------------------------------------------------
+@dataclass
+class ParsedWord:
+    writer: str
+    set_name: str
+    text: str
+    run: WordRun             # points levelled on the baseline
+    pen_downs: int           # pen-down strokes as written
+
+
+def parse_word_file(path: str, drop_reasons: collections.Counter) -> ParsedWord | None:
+    """One .hwr file's word, or None (the reason counted)."""
+    fields = os.path.basename(path)[:-4].split("-", 3)
+    if len(fields) != 4:
+        drop_reasons["file name"] += 1
+        return None
+    writer, set_name, _, word = fields
+    if not LOWERCASE_WORD.match(word):
+        drop_reasons["not a-z"] += 1
+        return None
+    labels = load_labels(path[:-4] + ".lbl")
+    if not labels:
+        drop_reasons["no labels"] += 1
+        return None
+    rows = load_hwr_rows(path)
+    if rows.shape[1] < 3 or not (rows[:, 2] > 0).any():
+        drop_reasons["no ink"] += 1
+        return None
+    owner, reason = LetterAssigner(word, rows).assign(labels)
+    if owner is None:
+        drop_reasons[reason] += 1
+        return None
+    run = build_word_run(rows, owner)
+    baseline = fit_baseline(run.points, run.char_of_point, word)
+    if baseline is None:
+        drop_reasons["no baseline letters"] += 1
+        return None
+    is_down = (rows[:, 2] > 0).astype(int)
+    return ParsedWord(writer.lower(), set_name, word, run._replace(points=level_on_baseline(run.points, *baseline)),
+                      int(is_down[0] + (np.diff(is_down) == 1).sum()))
+
+
+def measure_letter_top(word: ParsedWord, letter: int) -> float:
+    return -np.percentile(word.run.points[word.run.char_of_point == letter, 1], 3)
+
+
+def mark_capitals(words: list[ParsedWord], drop_reasons: collections.Counter) -> None:
+    """The prompts are lower case, but some writers wrote words in capitals (ESSAY) or began
+    names with one (Oxford). A letter whose lower case is x-height but whose top reaches the
+    writer's ascender height is a capital. (b d h k l can't be told apart by height.)"""
+    ascender_median = {}
+    for writer in {word.writer for word in words}:
+        tops = [measure_letter_top(word, index) for word in words if word.writer == writer
+                for index, char in enumerate(word.text) if char in ASCENDER_LETTERS]
+        if len(tops) >= MIN_LETTERS_FOR_SCALE:
+            ascender_median[writer] = float(np.median(tops))
+    for word in words:
+        if word.writer not in ascender_median:
+            continue
+        ascender = ascender_median[word.writer]
+        x_height_tops = [(index, measure_letter_top(word, index)) for index, char in enumerate(word.text) if char in X_HEIGHT_LETTERS]
+        if not x_height_tops:
+            continue
+        if np.median([top for _, top in x_height_tops]) > 0.8 * ascender:
+            word.text = word.text.upper()
+            drop_reasons["kept: written in capitals"] += 1
+        elif word.text[0] in X_HEIGHT_LETTERS and x_height_tops[0][0] == 0 and x_height_tops[0][1] > 0.8 * ascender and \
+                (len(x_height_tops) < 2 or np.median([top for _, top in x_height_tops[1:]]) < 0.65 * ascender):
+            word.text = word.text[0].upper() + word.text[1:]
+            drop_reasons["kept: capital first letter"] += 1
+
+
+def measure_writer_scales(words: list[ParsedWord], targets: tuple[float, float]) -> dict[str, float]:
+    """Per writer: the scale that brings their lower-case ascender and x-height letters to the
+    UJI proportions (writers with too few such letters are left out)."""
+    ascender_target, x_height_target = targets
+    tops = collections.defaultdict(lambda: ([], []))
+    for word in words:
+        for index, char in enumerate(word.text):
+            if char in ASCENDER_LETTERS or char in X_HEIGHT_LETTERS:
+                tops[word.writer][0 if char in ASCENDER_LETTERS else 1].append(measure_letter_top(word, index))
+    scales = {}
+    for writer, (ascender_tops, x_height_tops) in tops.items():
+        if len(ascender_tops) >= MIN_LETTERS_FOR_SCALE and len(x_height_tops) >= MIN_LETTERS_FOR_SCALE:
+            scales[writer] = float(np.sqrt((ascender_target / np.median(ascender_tops)) * (x_height_target / np.median(x_height_tops))))
+    return scales
+
+
+def get_size_problem(points: np.ndarray, text: str) -> str | None:
+    """Why a scaled word is dropped (stray ink, too long), or None to keep it."""
+    height = np.ptp(points[:, 1])
+    if not (0.4 * TARGET_CAP <= height <= 4.5 * TARGET_CAP) or points[:, 0].max() > 1400 * len(text):
+        return "outsized (stray ink)"
+    if len(points) > MAX_POINTS:
+        return f"over {MAX_POINTS} points"
+    return None
+
+
+def scale_words(words: list[ParsedWord], scales: dict, styles: dict, drop_reasons: collections.Counter):
+    """(kept runs, their metadata): each word scaled to font units, left edge at 0."""
+    split_of = {writer: split for split, writers in split_writers(sorted(scales)).items() for writer in writers}
+    kept, meta = [], []
+    for word in words:
+        if word.writer not in scales:
+            drop_reasons["writer too few letters"] += 1
+            continue
+        points = word.run.points * scales[word.writer]
+        points[:, 0] -= points[:, 0].min()
+        problem = get_size_problem(points, word.text)
+        if problem:
+            drop_reasons[problem] += 1
+            continue
+        run = word.run
+        kept.append(WordRun(points.astype(np.float32), run.char_of_point.astype(np.int16), run.stroke_ids.astype(np.int32),
+                            run.times.astype(np.float32), run.is_whole))
+        meta.append({"text": word.text, "writer": f"plc_{word.writer}", "set": word.set_name, "style": styles.get(word.writer, "?"),
+                     "split": split_of[word.writer], "source": SOURCE["id"], "license": SOURCE["license"],
+                     "tier": SOURCE["tier"], "kind": SOURCE["kind"], "n_points": len(points),
+                     "n_strokes": int(run.stroke_ids.max() + 1), "pen_downs": word.pen_downs, "real_timing": True})
+    return kept, meta, split_of
+
+
+def save_runs(kept: list[WordRun], out_path: str) -> int:
+    """Save the runs padded to the longest; its point count."""
+    max_points = max(len(run.points) for run in kept)
+    count = len(kept)
+    points = np.full((count, max_points, 2), np.nan, np.float32)
+    char_of_point = np.full((count, max_points), -1, np.int16)
+    stroke_ids = np.full((count, max_points), -1, np.int32)
+    times = np.full((count, max_points), np.nan, np.float32)
+    is_whole = np.zeros((count, max_points), bool)          # the point's piece is a whole pen-down stroke
+    for index, run in enumerate(kept):
+        length = len(run.points)
+        points[index, :length], char_of_point[index, :length] = run.points, run.char_of_point
+        stroke_ids[index, :length], times[index, :length], is_whole[index, :length] = run.stroke_ids, run.times, run.is_whole
+    np.savez_compressed(out_path, pts=points, char_of_point=char_of_point, stroke_ids=stroke_ids, t=times,
+                        whole=is_whole, max_pts=np.array([max_points]))
+    return max_points
+
+
+def build(out_dir: str = PROCESSED_DIR) -> dict:
+    """Parse every PluColl word file and save words_plucoll.npz and .json in out_dir; returns the json."""
+    styles = load_writer_styles()
+    targets = measure_target_heights()
+    files = sorted(glob.glob(os.path.join(PLUCOLL_DIR, "Plucoll-hwr-lbl", "*", "*", "*.hwr")))
+    drop_reasons = collections.Counter()
+    words = [word for word in (parse_word_file(path, drop_reasons) for path in files) if word is not None]
+    mark_capitals(words, drop_reasons)
+    scales = measure_writer_scales(words, targets)
+    writers = sorted(scales)
+    kept, meta, split_of = scale_words(words, scales, styles, drop_reasons)
+    os.makedirs(out_dir, exist_ok=True)
+    max_points = save_runs(kept, os.path.join(out_dir, "words_plucoll.npz"))
+    archive = os.path.join(PLUCOLL_DIR, "Plucoll-hwr-lbl.tgz")
+    manifest = dict(SOURCE, built=str(datetime.now().astimezone().date()),
+                    files={"Plucoll-hwr-lbl.tgz": {"sha256": file_sha256(archive), "bytes": os.path.getsize(archive)}}
+                    if os.path.exists(archive) else {},
+                    words=len(kept), writers={split: sorted(writer for writer in writers if split_of[writer] == split)
+                                              for split in ("train", "val", "test")},
+                    scale_targets={"ascender": targets[0], "x_height": targets[1]},
+                    pen_downs_per_letter={writer: float(np.median([entry["pen_downs"] / len(entry["text"].replace(" ", ""))
+                                                                  for entry in meta if entry["writer"] == f"plc_{writer}"]))
+                                          for writer in writers if any(entry["writer"] == f"plc_{writer}" for entry in meta)},
+                    writer_scale=scales, dropped=dict(drop_reasons))
+    info = {"manifest": manifest, "words": meta}
+    with open(os.path.join(out_dir, "words_plucoll.json"), "w") as file:
+        json.dump(info, file)
+    by_split = collections.Counter(entry["split"] for entry in meta)
+    by_style = collections.Counter(entry["style"] for entry in meta)
+    print(f"{len(files)} files -> {len(kept)} words kept from {len(writers)} writers "
+          f"(train {by_split['train']}, val {by_split['val']}, test {by_split['test']}); styles {dict(by_style)}")
+    print("dropped:", dict(drop_reasons.most_common()))
+    print(f"points per word: median {int(np.median([entry['n_points'] for entry in meta]))}, max {max_points}; "
+          f"scale per writer {min(scales.values()):.3f}-{max(scales.values()):.3f} font units per tablet unit")
+    return info
 
 
 def main() -> None:
-    styles = writer_styles()
-    asc_target, xh_target = target_heights()
-    files = sorted(glob.glob(os.path.join(RAW, "Plucoll-hwr-lbl", "*", "*", "*.hwr")))
-    why = collections.Counter()
-    words = []                                         # (writer, set, word, pts_tablet_levelled, cop, sid, t)
-    lifts = []                                         # per word: how many times the pen went down
-    for f in files:
-        name = os.path.basename(f)[:-4]
-        parts = name.split("-", 3)
-        if len(parts) != 4:
-            why["file name"] += 1
-            continue
-        writer, wset, _, word = parts
-        if not LETTERS.match(word):
-            why["not a-z"] += 1
-            continue
-        labels = read_lbl(f[:-4] + ".lbl")
-        if not labels:
-            why["no labels"] += 1
-            continue
-        rows = read_hwr(f)
-        if rows.shape[1] < 3 or not (rows[:, 2] > 0).any():
-            why["no ink"] += 1
-            continue
-        owner, reason = assign(word, rows, labels)
-        if owner is None:
-            why[reason] += 1
-            continue
-        pts, cop, sid, t, whole = build_run(rows, owner)
-        fit = baseline_fit(pts, cop, word)
-        if fit is None:
-            why["no baseline letters"] += 1
-            continue
-        words.append([writer.lower(), wset, word, level(pts, *fit), cop, sid, t, whole])
-        down = (rows[:, 2] > 0).astype(int)
-        lifts.append(int(down[0] + (np.diff(down) == 1).sum()))   # pen-down strokes as written
-
-    # capitals: the prompts are lower case, but some writers wrote words in capitals (ESSAY) or
-    # began names with one (Oxford). A letter whose lower case is x-height but whose top reaches
-    # the writer's ascender height is a capital. (b d h k l can't be told apart by height.)
-    def top_of(pts, cop, j):
-        return -np.percentile(pts[cop == j, 1], 3)
-
-    asc_med = {}
-    for writer in {w[0] for w in words}:
-        a = [top_of(p, c, j) for w, _, word, p, c, *_ in words if w == writer
-             for j, ch in enumerate(word) if ch in ASC]
-        if len(a) >= 20:
-            asc_med[writer] = float(np.median(a))
-    for item in words:
-        writer, _, word, pts, cop, *_ = item
-        if writer not in asc_med:
-            continue
-        xt = [(j, top_of(pts, cop, j)) for j, ch in enumerate(word) if ch in XH]
-        if not xt:
-            continue
-        if np.median([t for _, t in xt]) > 0.8 * asc_med[writer]:
-            item[2] = word.upper()
-            why["kept: written in capitals"] += 1
-        elif word[0] in XH and xt[0][0] == 0 and xt[0][1] > 0.8 * asc_med[writer] and \
-                (len(xt) < 2 or np.median([t for _, t in xt[1:]]) < 0.65 * asc_med[writer]):
-            item[2] = word[0].upper() + word[1:]
-            why["kept: capital first letter"] += 1
-
-    # per-writer scale: lower-case ascender and x-height letters to the UJI proportions
-    tops = collections.defaultdict(lambda: ([], []))
-    for writer, _, word, pts, cop, *_ in words:
-        for j, ch in enumerate(word):
-            if ch in ASC or ch in XH:
-                tops[writer][0 if ch in ASC else 1].append(top_of(pts, cop, j))
-    scale = {}
-    for w, (a, x) in tops.items():
-        if len(a) >= 20 and len(x) >= 20:
-            scale[w] = float(np.sqrt((asc_target / np.median(a)) * (xh_target / np.median(x))))
-
-    writers = sorted(scale)
-    split_of = {w: s for s, ws in writer_split(writers).items() for w in ws}
-    kept, meta = [], []
-    for (writer, wset, word, pts, cop, sid, t, whole), n_down in zip(words, lifts):
-        if writer not in scale:
-            why["writer too few letters"] += 1
-            continue
-        p = pts * scale[writer]
-        p[:, 0] -= p[:, 0].min()
-        h = np.ptp(p[:, 1])
-        if not (0.4 * TARGET_CAP <= h <= 4.5 * TARGET_CAP) or p[:, 0].max() > 1400 * len(word):
-            why["outsized (stray ink)"] += 1
-            continue
-        if len(p) > MAX_POINTS:
-            why[f"over {MAX_POINTS} points"] += 1
-            continue
-        kept.append((p.astype(np.float32), cop.astype(np.int16), sid.astype(np.int32), t.astype(np.float32), whole))
-        wid = f"plc_{writer}"
-        meta.append({"text": word, "writer": wid, "set": wset, "style": styles.get(writer, "?"),
-                     "split": split_of[writer], "source": SOURCE["id"], "license": SOURCE["license"],
-                     "tier": SOURCE["tier"], "kind": SOURCE["kind"], "n_points": len(p),
-                     "n_strokes": int(sid.max() + 1), "pen_downs": n_down, "real_timing": True})
-
-    max_pts = max(len(k[0]) for k in kept)
-    N = len(kept)
-    P = np.full((N, max_pts, 2), np.nan, np.float32)
-    C = np.full((N, max_pts), -1, np.int16)
-    S = np.full((N, max_pts), -1, np.int32)
-    T = np.full((N, max_pts), np.nan, np.float32)
-    W = np.zeros((N, max_pts), bool)          # the point's piece is a whole pen-down stroke
-    for i, (p, c, s, t, w) in enumerate(kept):
-        n = len(p)
-        P[i, :n], C[i, :n], S[i, :n], T[i, :n], W[i, :n] = p, c, s, t, w
-    os.makedirs(PROC, exist_ok=True)
-    np.savez_compressed(os.path.join(PROC, "words_plucoll.npz"), pts=P, char_of_point=C, stroke_ids=S, t=T,
-                        whole=W, max_pts=np.array([max_pts]))
-    archive = os.path.join(RAW, "Plucoll-hwr-lbl.tgz")
-    manifest = dict(SOURCE, built=str(datetime.now().astimezone().date()),
-                    files={"Plucoll-hwr-lbl.tgz": {"sha256": sha256(archive), "bytes": os.path.getsize(archive)}}
-                    if os.path.exists(archive) else {},
-                    words=N, writers={s: sorted(w for w in writers if split_of[w] == s)
-                                      for s in ("train", "val", "test")},
-                    scale_targets={"ascender": asc_target, "x_height": xh_target},
-                    pen_downs_per_letter={w: float(np.median([m["pen_downs"] / len(m["text"].replace(" ", ""))
-                                                             for m in meta if m["writer"] == f"plc_{w}"]))
-                                          for w in writers if any(m["writer"] == f"plc_{w}" for m in meta)},
-                    writer_scale=scale, dropped=dict(why))
-    with open(os.path.join(PROC, "words_plucoll.json"), "w") as fh:
-        json.dump({"manifest": manifest, "words": meta}, fh)
-
-    by_split = collections.Counter(m["split"] for m in meta)
-    by_style = collections.Counter(m["style"] for m in meta)
-    print(f"{len(files)} files -> {N} words kept from {len(writers)} writers "
-          f"(train {by_split['train']}, val {by_split['val']}, test {by_split['test']}); styles {dict(by_style)}")
-    print("dropped:", dict(why.most_common()))
-    print(f"points per word: median {int(np.median([m['n_points'] for m in meta]))}, max {max_pts}; "
-          f"scale per writer {min(scale.values()):.3f}-{max(scale.values()):.3f} font units per tablet unit")
+    build()
 
 
 if __name__ == "__main__":

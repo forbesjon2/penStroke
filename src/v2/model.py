@@ -16,139 +16,227 @@ does for the UJI samples, which have no timing of their own.
 from __future__ import annotations
 
 import math
+from dataclasses import asdict, dataclass
+from typing import NamedTuple
 
 import torch
 import torch.nn.functional as F
 from torch import nn
 
-CONTINUE, UP, END = 0, 1, 2          # pen state after a point: next point continues / new stroke / none
-FIRST, DOWN, JUMP = 0, 1, 2          # kind of a move: first point (from the origin), pen-down, jump
-N_KINDS = 3
-IN_DIM = 8                           # dx, dy (scaled for the kind), kind one-hot (3), x, y, is-start
-UNIT = 700.0                         # font units per cap height
-LOG_SIGMA_MIN = -4.0                 # moves are scaled to unit size per kind: ~0.5 font units for a pen-down step
+PEN_CONTINUES, PEN_LIFTS, PEN_ENDS = 0, 1, 2    # pen state after a point: next point continues / new stroke / none
+MOVE_FIRST, MOVE_DOWN, MOVE_JUMP = 0, 1, 2      # kind of a move: first point (from the origin), pen-down, jump
+MOVE_KIND_COUNT = 3
+INPUT_WIDTH = 8                    # dx, dy (scaled for the kind), kind one-hot (3), x, y, is-start
+FONT_UNITS_PER_CAP = 700.0
+LOG_SIGMA_MIN = -4.0               # moves are scaled to unit size per kind: ~0.5 font units for a pen-down step
+
+# ModelConfig field -> its key in the "cfg" dict stored in every checkpoint
+STORED_CONFIG_KEYS = {"char_count": "n_chars", "width": "d", "head_count": "heads", "layer_count": "layers",
+                      "feed_forward_width": "ff", "style_layer_count": "ref_layers", "mixture_count": "n_mix",
+                      "max_length": "max_len", "style_sample_length": "ref_len", "dropout": "dropout"}
 
 
+@dataclass(frozen=True)
+class ModelConfig:
+    char_count: int
+    width: int = 256
+    head_count: int = 8
+    layer_count: int = 6
+    feed_forward_width: int = 1024
+    style_layer_count: int = 3
+    mixture_count: int = 20
+    max_length: int = 258
+    style_sample_length: int = 96
+    dropout: float = 0.1
+
+    @classmethod
+    def from_stored(cls, stored: dict) -> ModelConfig:
+        return cls(**{field: stored[key] for field, key in STORED_CONFIG_KEYS.items() if key in stored})
+
+    def to_stored(self) -> dict:
+        return {STORED_CONFIG_KEYS[field]: value for field, value in asdict(self).items()}
+
+
+class StyleSamples(NamedTuple):
+    """A batch of style samples: rows (B, K, L, 3), lengths (B, K), chars (B, K), is_valid (B, K)."""
+    rows: torch.Tensor
+    lengths: torch.Tensor
+    chars: torch.Tensor
+    is_valid: torch.Tensor
+
+
+class Mixture(NamedTuple):
+    """A Gaussian mixture over the next move: logits (..., K), means (..., K, 2), log_sigmas (..., K, 2)."""
+    logits: torch.Tensor
+    means: torch.Tensor
+    log_sigmas: torch.Tensor
+
+
+@dataclass
+class DecodeCache:
+    """Each writer block's key/value cache while writing one position at a time, and the next
+    position. With a size, the caches are preallocated and written in place."""
+    layers: list[dict]
+    position: int = 0
+
+
+# The submodule names (ln1, qkv, char_emb, ref_in, ...) are the parameter names stored in the
+# checkpoint files, so they stay as they are.
 class Block(nn.Module):
-    """Pre-norm Transformer block with an optional key/value cache (one new position at a time)."""
+    """Pre-norm Transformer block; forward_cached takes one new position at a time."""
 
-    def __init__(self, d: int, heads: int, ff: int, dropout: float):
+    def __init__(self, config: ModelConfig):
         super().__init__()
-        self.h, self.dh = heads, d // heads
-        self.ln1, self.ln2 = nn.LayerNorm(d), nn.LayerNorm(d)
-        self.qkv, self.proj = nn.Linear(d, 3 * d), nn.Linear(d, d)
-        self.mlp = nn.Sequential(nn.Linear(d, ff), nn.GELU(), nn.Linear(ff, d))
-        self.drop = nn.Dropout(dropout)
-        self.p = dropout
+        width = config.width
+        self.head_count, self.head_size = config.head_count, width // config.head_count
+        self.ln1, self.ln2 = nn.LayerNorm(width), nn.LayerNorm(width)
+        self.qkv, self.proj = nn.Linear(width, 3 * width), nn.Linear(width, width)
+        self.mlp = nn.Sequential(nn.Linear(width, config.feed_forward_width), nn.GELU(),
+                                 nn.Linear(config.feed_forward_width, width))
+        self.drop = nn.Dropout(config.dropout)
+        self.dropout_rate = config.dropout
 
-    def forward(self, x, causal: bool = True, mask=None, cache: dict | None = None):
-        B, T, D = x.shape
-        q, k, v = self.qkv(self.ln1(x)).view(B, T, 3, self.h, self.dh).permute(2, 0, 3, 1, 4)
-        if cache is not None:
-            if "size" in cache:
-                # preallocated (cache["size"] positions): written in place, no copy of the past per step
-                if "k" not in cache:
-                    shape = (B, self.h, cache["size"], self.dh)
-                    cache["k"], cache["v"], cache["n"] = k.new_zeros(shape), v.new_zeros(shape), 0
-                n = cache["n"]
-                cache["k"][:, :, n:n + T], cache["v"][:, :, n:n + T] = k, v
-                cache["n"] = n + T
-                k, v = cache["k"][:, :, :n + T], cache["v"][:, :, :n + T]
-            else:
-                if "k" in cache:
-                    k, v = torch.cat([cache["k"], k], 2), torch.cat([cache["v"], v], 2)
-                cache["k"], cache["v"] = k, v
-            causal = causal and T > 1
-        a = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=causal and mask is None,
-                                           dropout_p=self.p if self.training else 0.0)
-        x = x + self.drop(self.proj(a.transpose(1, 2).reshape(B, T, D)))
-        return x + self.drop(self.mlp(self.ln2(x)))
+    def forward(self, inputs, key_mask=None):
+        """Causal self-attention, or, given a key mask, attention over the unmasked positions."""
+        queries, keys, values = self._project(inputs)
+        return self._finish(inputs, self._attend((queries, keys, values), key_mask, is_causal=key_mask is None))
+
+    def forward_cached(self, inputs, cache: dict):
+        """Causal self-attention over the cached positions and the new ones, which it caches."""
+        queries, keys, values = self._project(inputs)
+        keys, values = extend_cache(cache, keys, values)
+        return self._finish(inputs, self._attend((queries, keys, values), None, is_causal=inputs.shape[1] > 1))
+
+    def _project(self, inputs):
+        batch_size, length, _ = inputs.shape
+        projected = self.qkv(self.ln1(inputs)).view(batch_size, length, 3, self.head_count, self.head_size)
+        return projected.permute(2, 0, 3, 1, 4)
+
+    def _attend(self, queries_keys_values, key_mask, is_causal: bool):
+        queries, keys, values = queries_keys_values
+        return F.scaled_dot_product_attention(queries, keys, values, attn_mask=key_mask, is_causal=is_causal,
+                                              dropout_p=self.dropout_rate if self.training else 0.0)
+
+    def _finish(self, inputs, attended):
+        batch_size, length, width = inputs.shape
+        hidden = inputs + self.drop(self.proj(attended.transpose(1, 2).reshape(batch_size, length, width)))
+        return hidden + self.drop(self.mlp(self.ln2(hidden)))
+
+
+def extend_cache(cache: dict, keys, values):
+    """Add the new positions' keys and values to the cache; returns all cached so far."""
+    if "size" in cache:
+        # preallocated (cache["size"] positions): written in place, no copy of the past per step
+        if "k" not in cache:
+            batch_size, head_count, _, head_size = keys.shape
+            shape = (batch_size, head_count, cache["size"], head_size)
+            cache["k"], cache["v"], cache["n"] = keys.new_zeros(shape), values.new_zeros(shape), 0
+        start, end = cache["n"], cache["n"] + keys.shape[2]
+        cache["k"][:, :, start:end], cache["v"][:, :, start:end] = keys, values
+        cache["n"] = end
+        return cache["k"][:, :, :end], cache["v"][:, :, :end]
+    if "k" in cache:
+        keys, values = torch.cat([cache["k"], keys], 2), torch.cat([cache["v"], values], 2)
+    cache["k"], cache["v"] = keys, values
+    return keys, values
 
 
 class CharWriter(nn.Module):
-    def __init__(self, n_chars: int, d: int = 256, heads: int = 8, layers: int = 6, ff: int = 1024,
-                 ref_layers: int = 3, n_mix: int = 20, max_len: int = 258, ref_len: int = 96,
-                 dropout: float = 0.1):
+    def __init__(self, config: ModelConfig):
         super().__init__()
-        self.cfg = {"n_chars": n_chars, "d": d, "heads": heads, "layers": layers, "ff": ff,
-                    "ref_layers": ref_layers, "n_mix": n_mix, "max_len": max_len, "ref_len": ref_len,
-                    "dropout": dropout}
-        self.n_mix = n_mix
-        self.char_emb = nn.Embedding(n_chars, d)
+        self.config = config
+        width = config.width
+        self.char_emb = nn.Embedding(config.char_count, width)
         # style encoder
-        self.ref_in = nn.Linear(3, d)
-        self.ref_pos = nn.Embedding(ref_len, d)
-        self.ref_blocks = nn.ModuleList([Block(d, heads, ff, dropout) for _ in range(ref_layers)])
-        self.ref_norm = nn.LayerNorm(d)
-        self.style_out = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, d))
+        self.ref_in = nn.Linear(3, width)
+        self.ref_pos = nn.Embedding(config.style_sample_length, width)
+        self.ref_blocks = nn.ModuleList([Block(config) for _ in range(config.style_layer_count)])
+        self.ref_norm = nn.LayerNorm(width)
+        self.style_out = nn.Sequential(nn.Linear(width, width), nn.GELU(), nn.Linear(width, width))
         # writer
-        self.in_proj = nn.Linear(IN_DIM, d)
-        self.pos = nn.Embedding(max_len, d)
-        self.blocks = nn.ModuleList([Block(d, heads, ff, dropout) for _ in range(layers)])
-        self.norm = nn.LayerNorm(d)
-        self.pen = nn.Linear(d, 3)
-        self.mix = nn.Linear(d + N_KINDS, n_mix * 5)
+        self.in_proj = nn.Linear(INPUT_WIDTH, width)
+        self.pos = nn.Embedding(config.max_length, width)
+        self.blocks = nn.ModuleList([Block(config) for _ in range(config.layer_count)])
+        self.norm = nn.LayerNorm(width)
+        self.pen = nn.Linear(width, 3)
+        self.mix = nn.Linear(width + MOVE_KIND_COUNT, config.mixture_count * 5)
 
-    def n_params(self) -> int:
-        return sum(p.numel() for p in self.parameters())
+    @classmethod
+    def from_checkpoint(cls, checkpoint: dict, device: str = "cpu") -> CharWriter:
+        """The model a checkpoint dict (src/weights.load_checkpoint) holds, weights loaded."""
+        model = cls(ModelConfig.from_stored(checkpoint["cfg"])).to(device)
+        model.load_state_dict(checkpoint["model"])
+        return model
+
+    def count_parameters(self) -> int:
+        return sum(parameter.numel() for parameter in self.parameters())
 
     # ---- style ------------------------------------------------------------------------------
-    def style(self, ref_rows, ref_len, ref_char, ref_valid):
-        """ref_rows (B, K, L, 3), ref_len (B, K), ref_char (B, K), ref_valid (B, K) -> (B, d)."""
-        B, K, L, _ = ref_rows.shape
-        x = self.ref_in(ref_rows.view(B * K, L, 3)) + self.ref_pos.weight[:L].unsqueeze(0)
-        x = x + self.char_emb(ref_char.view(B * K)).unsqueeze(1)
-        keep = torch.arange(L, device=x.device).unsqueeze(0) < ref_len.view(B * K, 1).clamp(min=1)
-        mask = keep.view(B * K, 1, 1, L)
-        for b in self.ref_blocks:
-            x = b(x, causal=False, mask=mask)
-        x = self.ref_norm(x)
-        kf = keep.unsqueeze(-1).to(x.dtype)
-        pooled = ((x * kf).sum(1) / kf.sum(1)).view(B, K, -1)
-        vf = ref_valid.unsqueeze(-1).to(x.dtype)
-        return self.style_out((pooled * vf).sum(1) / vf.sum(1).clamp(min=1.0))
+    def encode_style(self, samples: StyleSamples):
+        """The style vector (B, d) of each batch row's samples: the mean of the valid ones."""
+        batch_size, sample_count, length, _ = samples.rows.shape
+        flat_count = batch_size * sample_count
+        hidden = self.ref_in(samples.rows.view(flat_count, length, 3)) + self.ref_pos.weight[:length].unsqueeze(0)
+        hidden = hidden + self.char_emb(samples.chars.view(flat_count)).unsqueeze(1)
+        is_kept = torch.arange(length, device=hidden.device).unsqueeze(0) < samples.lengths.view(flat_count, 1).clamp(min=1)
+        key_mask = is_kept.view(flat_count, 1, 1, length)
+        for block in self.ref_blocks:
+            hidden = block(hidden, key_mask=key_mask)
+        hidden = self.ref_norm(hidden)
+        point_weights = is_kept.unsqueeze(-1).to(hidden.dtype)
+        pooled = ((hidden * point_weights).sum(1) / point_weights.sum(1)).view(batch_size, sample_count, -1)
+        sample_weights = samples.is_valid.unsqueeze(-1).to(hidden.dtype)
+        return self.style_out((pooled * sample_weights).sum(1) / sample_weights.sum(1).clamp(min=1.0))
 
-    def condition(self, char, style):
-        return self.char_emb(char) + style
+    def make_condition(self, chars, style):
+        """What every position is told: the character and the style, (B, d)."""
+        return self.char_emb(chars) + style
 
     # ---- writing ----------------------------------------------------------------------------
-    def forward(self, rows, cond):
-        """rows (B, T, IN_DIM), cond (B, d) -> hidden states (B, T, d), causal."""
-        T = rows.shape[1]
-        x = self.in_proj(rows) + self.pos.weight[:T].unsqueeze(0) + cond.unsqueeze(1)
-        for b in self.blocks:
-            x = b(x, causal=True)
-        return self.norm(x)
+    def forward(self, rows, condition):
+        """rows (B, T, INPUT_WIDTH), condition (B, d) -> hidden states (B, T, d), causal."""
+        length = rows.shape[1]
+        hidden = self.in_proj(rows) + self.pos.weight[:length].unsqueeze(0) + condition.unsqueeze(1)
+        for block in self.blocks:
+            hidden = block(hidden)
+        return self.norm(hidden)
 
-    def step(self, row, cond, caches: list[dict], t: int):
-        """One new position (B, 1, IN_DIM) -> (B, d), using and extending the caches."""
-        x = self.in_proj(row) + self.pos.weight[t:t + 1].unsqueeze(0) + cond.unsqueeze(1)
-        for b, c in zip(self.blocks, caches):
-            x = b(x, causal=True, cache=c)
-        return self.norm(x)[:, 0]
+    def make_decode_cache(self, size: int | None = None) -> DecodeCache:
+        """An empty cache for step(); with a size, preallocated for that many positions."""
+        return DecodeCache([{"size": size} if size else {} for _ in self.blocks])
 
-    def mixture(self, h, kind):
-        """(logits (..., K), mu (..., K, 2), log_sigma (..., K, 2)) for a move of this kind."""
-        z = self.mix(torch.cat([h, F.one_hot(kind, N_KINDS).to(h.dtype)], -1))
-        shape = h.shape[:-1]
-        logits, rest = z[..., :self.n_mix], z[..., self.n_mix:].view(*shape, self.n_mix, 4)
+    def step(self, row, condition, cache: DecodeCache):
+        """One new position (B, 1, INPUT_WIDTH) -> (B, d), using and extending the cache."""
+        position = cache.position
+        hidden = self.in_proj(row) + self.pos.weight[position:position + 1].unsqueeze(0) + condition.unsqueeze(1)
+        for block, layer_cache in zip(self.blocks, cache.layers):
+            hidden = block.forward_cached(hidden, layer_cache)
+        cache.position = position + row.shape[1]
+        return self.norm(hidden)[:, 0]
+
+    def predict_mixture(self, hidden, kinds) -> Mixture:
+        """The mixture over the next move, for a move of this kind."""
+        outputs = self.mix(torch.cat([hidden, F.one_hot(kinds, MOVE_KIND_COUNT).to(hidden.dtype)], -1))
+        mixture_count = self.config.mixture_count
+        shape = hidden.shape[:-1]
+        logits, rest = outputs[..., :mixture_count], outputs[..., mixture_count:].view(*shape, mixture_count, 4)
         # a floor on the width: tablet coordinates sit on a grid, and a mixture can otherwise
         # shrink a component onto grid points for unbounded likelihood (and exploding gradients)
-        return logits, rest[..., :2], rest[..., 2:].clamp(LOG_SIGMA_MIN, 4.0)
+        return Mixture(logits, rest[..., :2], rest[..., 2:].clamp(LOG_SIGMA_MIN, 4.0))
 
 
-def mixture_nll(logits, mu, log_sigma, target):
-    """Negative log-likelihood of target (..., 2) under a diagonal 2-D Gaussian mixture."""
-    z = (target.unsqueeze(-2) - mu) * torch.exp(-log_sigma)
-    ll = -0.5 * (z ** 2).sum(-1) - log_sigma.sum(-1) - math.log(2 * math.pi)
-    return -torch.logsumexp(F.log_softmax(logits, -1) + ll, -1)
+def compute_mixture_loss(mixture: Mixture, targets):
+    """Negative log-likelihood of targets (..., 2) under a diagonal 2-D Gaussian mixture."""
+    standardized = (targets.unsqueeze(-2) - mixture.means) * torch.exp(-mixture.log_sigmas)
+    log_likelihoods = -0.5 * (standardized ** 2).sum(-1) - mixture.log_sigmas.sum(-1) - math.log(2 * math.pi)
+    return -torch.logsumexp(F.log_softmax(mixture.logits, -1) + log_likelihoods, -1)
 
 
-def sample_mixture(logits, mu, log_sigma, bias: float, gen: torch.Generator | None = None):
+def sample_moves(mixture: Mixture, bias: float, generator: torch.Generator | None = None):
     """One move per row (B, 2). bias >= 0 makes it neater (Graves 2013): the likeliest components
     get more weight and every component narrows."""
-    w = F.softmax(logits * (1.0 + bias), -1)
-    k = torch.multinomial(w, 1, generator=gen).squeeze(-1)
-    i = torch.arange(len(k), device=k.device)
-    eps = torch.randn(mu[i, k].shape, generator=gen, device=mu.device)
-    return mu[i, k] + torch.exp(log_sigma[i, k] - bias) * eps
+    weights = F.softmax(mixture.logits * (1.0 + bias), -1)
+    components = torch.multinomial(weights, 1, generator=generator).squeeze(-1)
+    rows = torch.arange(len(components), device=components.device)
+    noise = torch.randn(mixture.means[rows, components].shape, generator=generator, device=mixture.means.device)
+    return mixture.means[rows, components] + torch.exp(mixture.log_sigmas[rows, components] - bias) * noise

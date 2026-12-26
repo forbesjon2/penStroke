@@ -44,11 +44,11 @@ hf download forbesjon2/penstroke --include "*.safetensors" --local-dir results/c
 From the repository's root folder:
 
 ```python
-from src.hws import write
-from src.eval.render import animate
+from src.hws import WriteOptions, write
+from src.eval.render import save_gif
 
-out = write(r"x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}", style="trn_UJI_W01", backend="v2")
-animate(out, "quadratic.gif")
+out = write(r"x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}", WriteOptions(style="trn_UJI_W01", backend="v2"))
+save_gif(out, "quadratic.gif")
 # out["strokes"]: [[[x, y, t], ...], ...]: font units (a digit is about 700 high, baseline 0,
 # y down), t in seconds
 ```

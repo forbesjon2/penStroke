@@ -19,7 +19,7 @@ together, against +0.05 for all the Transformer blocks. So the heads stay float3
 size (FLOAT_PARTS), and a 4-bit copy keeps those tables at 8 bits (EIGHT_BIT_PARTS).
 
 The file is a safetensors file like src/weights.py's, with the quantization in its metadata.
-src/weights.load() expands it back to float32, so a copy runs like the original, on any device,
+src/weights.load_checkpoint() expands it back to float32, so a copy runs like the original, on any device,
 from the same code; what it saves is file size and download time, not compute. How much each copy
 loses is measured by src/v2/quantized_scores.py.
 """
@@ -38,7 +38,7 @@ FLOAT_PARTS = ("mix.", "pen.")                                    # output heads
 EIGHT_BIT_PARTS = ("char_emb.", "pos.", "ref_pos.", "in_proj.")   # at most 8 bits in a 4-bit copy
 
 
-def bits_for(name: str, tensor: torch.Tensor, bits: int) -> int | None:
+def get_storage_bits(name: str, tensor: torch.Tensor, bits: int) -> int | None:
     """The bits a tensor is stored at in a `bits` copy; None: float32."""
     is_matrix = tensor.dim() == 2 and tensor.is_floating_point() and name.endswith("weight")
     if not is_matrix or name.startswith(FLOAT_PARTS):
@@ -53,7 +53,7 @@ def quantize_state(state: dict[str, torch.Tensor], bits: int) -> tuple[dict[str,
     tensors, layout = {}, {}
     for name, tensor in state.items():
         tensor = tensor.detach().float().cpu()
-        tensor_bits = bits_for(name, tensor, bits)
+        tensor_bits = get_storage_bits(name, tensor, bits)
         if tensor_bits is None:
             tensors[name] = tensor.contiguous()
             continue
@@ -70,8 +70,8 @@ def dequantize_state(tensors: dict[str, torch.Tensor], record: dict) -> dict[str
     stored_parts = {name + suffix for name in record["tensors"] for suffix in (QUANTIZED_SUFFIX, ".scale")}
     state = {name: tensor for name, tensor in tensors.items() if name not in stored_parts}
     for name, layout in record["tensors"].items():
-        state[name] = _dequantize_matrix(tensors[name + QUANTIZED_SUFFIX], tensors[name + ".scale"],
-                                         layout.get("bits", record["bits"]), layout)
+        layout = {**layout, "bits": layout.get("bits", record["bits"])}     # older copies: one size for all
+        state[name] = _dequantize_matrix(tensors[name + QUANTIZED_SUFFIX], tensors[name + ".scale"], layout)
     return state
 
 
@@ -92,9 +92,9 @@ def _quantize_matrix(matrix: torch.Tensor, bits: int) -> tuple[torch.Tensor, tor
     return packed, scales.squeeze(2).half(), group_size
 
 
-def _dequantize_matrix(integers: torch.Tensor, scales: torch.Tensor, bits: int, layout: dict) -> torch.Tensor:
+def _dequantize_matrix(integers: torch.Tensor, scales: torch.Tensor, layout: dict) -> torch.Tensor:
     rows, columns = layout["shape"]
-    if bits == 8:
+    if layout["bits"] == 8:
         return integers.float() * scales.float()
     group_size = layout["group_size"]
     low, high = (integers & 0x0F).to(torch.int16) - 8, (integers >> 4).to(torch.int16) - 8
@@ -103,16 +103,16 @@ def _dequantize_matrix(integers: torch.Tensor, scales: torch.Tensor, bits: int, 
     return groups.view(rows, -1)[:, :columns].contiguous()
 
 
-def write_quantized_copy(source_path: str, out_path: str, bits: int) -> dict:
+def save_quantized_copy(source_path: str, out_path: str, bits: int) -> dict:
     """Write source_path's network (a training checkpoint or a released file) with its weights
     quantized to `bits`; returns the settings written."""
     from safetensors.torch import save_file
 
     from src import weights
-    checkpoint = weights.load(source_path)
+    checkpoint = weights.load_checkpoint(source_path)
     tensors, record = quantize_state(checkpoint["model"], bits)
-    record["source"] = os.path.basename(weights.resolve(source_path))
-    settings = {key: value for key, value in checkpoint.items() if key not in weights.DROP}
+    record["source"] = os.path.basename(weights.resolve_checkpoint_path(source_path))
+    settings = {key: value for key, value in checkpoint.items() if key not in weights.TRAINING_STATE_KEYS}
     save_file(tensors, out_path, metadata={"checkpoint": json.dumps(settings, ensure_ascii=False),
                                            "quantization": json.dumps(record)})
     return settings
@@ -125,8 +125,8 @@ def main():
     parser.add_argument("--bits", type=int, choices=SUPPORTED_BITS, required=True)
     args = parser.parse_args()
     from src import weights
-    write_quantized_copy(args.source, args.out, args.bits)
-    source_size = os.path.getsize(weights.resolve(args.source))
+    save_quantized_copy(args.source, args.out, args.bits)
+    source_size = os.path.getsize(weights.resolve_checkpoint_path(args.source))
     print(f"{args.out}: {os.path.getsize(args.out) / 1e6:.1f} MB ({args.bits}-bit; source {source_size / 1e6:.1f} MB)")
 
 

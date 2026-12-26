@@ -13,7 +13,7 @@ it at least as well as it reads the real data.
    Each character's threshold is the lower quartile of those scores.
 2. The model writes, in rounds, every character each train-split writer has in the data (their
    own, and for UJI writers the built ones), in that writer's style (their own samples; writers
-   from other sources too, src/v2/extra.py), a little looser than for display (GEN_NEATNESS) so
+   from other sources too, src/v2/extra.py), a little looser than for display (GENERATION_NEATNESS) so
    what is kept still varies. Anything the length cap had to end is dropped.
 3. A written character is kept if the filter scores it at or above its character's threshold.
    With --target (train samples in all), rounds go on until enough are kept.
@@ -25,228 +25,308 @@ never written: they stay unseen.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import multiprocessing as mp
 import os
 import time
+from dataclasses import dataclass, field
 
 import numpy as np
 
+from src.paths import PROCESSED_DIR, PROJECT_ROOT, json_path_for
 from src.v2 import charset as cs2
-from src.v2 import data as D
+from src.v2 import data as v2_data
+from src.v2.char_data import CharData, pack_samples, save_npz_with_digest
+from src.v2.encoding import MAX_POINTS
 
-GEN_NPZ = os.path.join(D.PROC, "v2_gen.npz")
-QUANTILE = 25
-GEN_PER = 2
-GEN_NEATNESS = 0.5
+GENERATED_NPZ = os.path.join(PROCESSED_DIR, "v2_gen.npz")
+THRESHOLD_QUANTILE = 25
+DEFAULT_ROUNDS = 2
+GENERATION_NEATNESS = 0.5
+WRITERS_PER_GPU_BATCH = 6     # writers per batch on a GPU (src/v2/sample.ModelWriter.write_pairs)
+SCORING_CHUNK = 2048          # samples drawn as images at a time
+UNKNOWN_WRITER_CAP_HEIGHT = 700.0
 
 
-class Filter:
+class FilterReader:
     """p(the intended character) for strokes in a writer's frame: the broad reader's filter
     twin."""
 
     def __init__(self):
-        import torch
-
         from src.eval.recognizer import Recognizer
-        from src.v2.reader import FILTER_CKPT
-        self.torch = torch
-        self.path = FILTER_CKPT
-        self.rec = Recognizer(self.path)
-        self.c2i = {c: i for i, c in enumerate(self.rec.classes)}
+        from src.v2.reader import FILTER_CHECKPOINT
+        self.path = FILTER_CHECKPOINT
+        self.recognizer = Recognizer(self.path)
+        self._class_index = {char: index for index, char in enumerate(self.recognizer.classes)}
 
-    def knows(self, ch: str) -> bool:
-        return ch in self.c2i
+    def is_known(self, char: str) -> bool:
+        return char in self._class_index
 
-    def scores(self, items: list[tuple[list, float, str]], batch: int = 2048) -> np.ndarray:
-        torch = self.torch
-        out = []
-        for k in range(0, len(items), batch):
-            part = items[k:k + batch]
-            X = self.rec.images([(S, cap) for S, cap, _ in part])
-            with torch.no_grad():
-                x = torch.from_numpy(X).float().div(255).unsqueeze(1)
-                p = torch.softmax(self.rec.net(x), 1).numpy()
-            out.append(p[np.arange(len(part)), [self.c2i[c] for _, _, c in part]])
-        return np.concatenate(out) if out else np.zeros(0)
+    def score(self, items: list[tuple[list, float, str]]) -> np.ndarray:
+        """items: [(strokes, cap height, intended char)] -> p of the intended char, each."""
+        from src.eval.recognizer import draw_images
+        scores = []
+        for start in range(0, len(items), SCORING_CHUNK):
+            chunk = items[start:start + SCORING_CHUNK]
+            probabilities = self.recognizer.read_probabilities(draw_images([(strokes, cap) for strokes, cap, _ in chunk]))
+            scores.append(probabilities[np.arange(len(chunk)), [self._class_index[char] for _, _, char in chunk]])
+        return np.concatenate(scores) if scores else np.zeros(0)
 
 
-def thresholds(cd: D.CharData, flt: Filter, bank) -> tuple[dict, dict]:
+def measure_thresholds(char_data: CharData, filter_reader: FilterReader, bank) -> tuple[dict, dict]:
     """Per character: the lower quartile of the filter's scores on the train-split data of the
     glyph bank's writers (UJI, Pendigits: the data the filter knows; letters from other sources,
     looser hands, would lower the bar), and the median (for the record)."""
     known = set(bank.writers)
-    tr = {w for w in cd.writers_in("train") if cd.writers[w] in known}
-    idx = [i for i in range(len(cd.n)) if int(cd.writer[i]) in tr and flt.knows(cd.chars[cd.char[i]])]
-    caps = {w: bank.style_metrics(cd.writers[w]).cap_height for w in tr}
-    s = flt.scores([(cd.strokes(i), caps[int(cd.writer[i])], cd.chars[cd.char[i]]) for i in idx])
-    by: dict[str, list[float]] = {}
-    for i, v in zip(idx, s):
-        by.setdefault(cd.chars[cd.char[i]], []).append(float(v))
-    q = {c: float(np.percentile(v, QUANTILE)) for c, v in by.items()}
-    med = {c: float(np.median(v)) for c, v in by.items()}
-    return q, med
+    train_writers = {writer_id for writer_id in char_data.list_writers_in("train") if char_data.writers[writer_id] in known}
+    indices = [index for index in range(char_data.sample_count)
+               if char_data.get_writer_id(index) in train_writers and filter_reader.is_known(char_data.get_char(index))]
+    cap_of = {writer_id: bank.measure_style(char_data.writers[writer_id]).cap_height for writer_id in train_writers}
+    scores = filter_reader.score([(char_data.get_strokes(index), cap_of[char_data.get_writer_id(index)], char_data.get_char(index))
+                                  for index in indices])
+    by_char: dict[str, list[float]] = {}
+    for index, score in zip(indices, scores):
+        by_char.setdefault(char_data.get_char(index), []).append(float(score))
+    thresholds = {char: float(np.percentile(values, THRESHOLD_QUANTILE)) for char, values in by_char.items()}
+    medians = {char: float(np.median(values)) for char, values in by_char.items()}
+    return thresholds, medians
 
 
-_WRITER = {}
+# ---- writing --------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class GenerationSettings:
+    """target: train samples in all (real + built + generated); without one, `rounds` rounds."""
+    checkpoint: str
+    data_path: str = v2_data.OUT_NPZ        # the training data the generated characters join
+    out_npz: str = GENERATED_NPZ
+    worker_count: int = 6
+    rounds: int = DEFAULT_ROUNDS
+    neatness: float = GENERATION_NEATNESS
+    writer_limit: int | None = None
+    target: int | None = None
+    max_rounds: int = 40
+    seed: int = 0
+    device: str = "cpu"
 
 
-def _write(args, device: str = "cpu"):
-    ckpt, writer, chars, seeds, neatness, data = args
+@dataclass(frozen=True)
+class WritingJob:
+    """One writer's characters for one round."""
+    settings: GenerationSettings
+    writer: str
+    chars: tuple
+    seed: int
+
+
+_MODEL_WRITERS: dict = {}
+
+
+def get_model_writer(settings: GenerationSettings):
+    """The settings' ModelWriter, made once per process."""
+    from src.v2.sample import ModelWriter
+    key = (settings.checkpoint, settings.data_path, settings.device)
+    if key not in _MODEL_WRITERS:
+        _MODEL_WRITERS[key] = ModelWriter(settings.checkpoint, device=settings.device, data=settings.data_path)
+    return _MODEL_WRITERS[key]
+
+
+def write_job(job: WritingJob):
+    """(writer, [(char, strokes, capped)]): one writer's characters. Runs in a CPU worker."""
     import torch
-    if device == "cpu":
-        torch.set_num_threads(2)
-    from src.v2.sample import V2Writer
-    if (ckpt, data, device) not in _WRITER:
-        _WRITER[(ckpt, data, device)] = V2Writer(ckpt, device=device, data=data)
-    w = _WRITER[(ckpt, data, device)]
-    chars = [c for c in chars if w.can_write(c)]
-    out = []
-    for seed in seeds:
-        res = w.write_chars(chars, writer, seed=seed, neatness=neatness, tag="selftrain")
-        out += [(c, S, info["capped"]) for c, (S, info) in zip(chars, res)]
-    return writer, out
+    torch.set_num_threads(2)
+    from src.v2.sample import SamplingRequest
+    model_writer = get_model_writer(job.settings)
+    chars = [char for char in job.chars if model_writer.can_write(char)]
+    written = model_writer.write_chars(chars, SamplingRequest(job.writer, job.seed, job.settings.neatness, tag="selftrain"))
+    return job.writer, [(char, strokes, info["capped"]) for char, (strokes, info) in zip(chars, written)]
 
 
-GROUP = 6      # writers per batch on a GPU (src/v2/sample.V2Writer.write_many)
+def write_jobs_together(jobs: list[WritingJob]):
+    """write_job for several writers at once, as one batch (on a GPU)."""
+    from src.v2.sample import SamplingRequest
+    first = jobs[0]
+    model_writer = get_model_writer(first.settings)
+    written = {job.writer: [] for job in jobs}
+    pairs = [(char, job.writer) for job in jobs for char in job.chars if model_writer.can_write(char)]
+    request = SamplingRequest(seed=first.seed, neatness=first.settings.neatness, tag="selftrain")
+    for (char, writer), (strokes, info) in zip(pairs, model_writer.write_pairs(pairs, request)):
+        written[writer].append((char, strokes, info["capped"]))
+    return list(written.items())
 
 
-def _write_group(group, device: str):
-    """_write for several writers at once, as one batch."""
-    from src.v2.sample import V2Writer
-    ckpt, _, _, seeds, neatness, data = group[0]
-    if (ckpt, data, device) not in _WRITER:
-        _WRITER[(ckpt, data, device)] = V2Writer(ckpt, device=device, data=data)
-    w = _WRITER[(ckpt, data, device)]
-    out = {g[1]: [] for g in group}
-    for seed in seeds:
-        items = [(c, g[1]) for g in group for c in g[2] if w.can_write(c)]
-        for (c, writer), (S, info) in zip(items, w.write_many(items, seed=seed, neatness=neatness, tag="selftrain")):
-            out[writer].append((c, S, info["capped"]))
-    return list(out.items())
+@dataclass
+class GenerationCounts:
+    written: int = 0
+    capped: int = 0
+    too_long: int = 0
+    candidates: int = 0
+    kept: int = 0
+    rounds: int = 0
+    by_group: dict = field(default_factory=dict)     # group -> [kept, candidates]
 
 
-def build(ckpt: str, workers: int = 6, per: int = GEN_PER, neatness: float = GEN_NEATNESS,
-          limit: int | None = None, out_npz: str = GEN_NPZ, data: str = D.OUT_NPZ,
-          target: int | None = None, max_rounds: int = 40, seed: int = 0, device: str = "cpu") -> dict:
-    """data: the training data the generated characters join (their indices are its .json's).
+class SelfTrainingRun:
+    """The model writes rounds of every train writer's characters; the filter keeps the good ones."""
 
-    Without target: `per` rounds. With target (train samples in all, real + built + generated):
-    rounds until enough are kept, then a random subset so the total is the target."""
-    from src.glyphbank.bank import get_bank
-    t0 = time.time()
-    bank = get_bank()
-    cd = D.CharData(data, data.replace(".npz", ".json"))
-    flt = Filter()
-    q, med = thresholds(cd, flt, bank)
-    print(f"thresholds for {len(q)} characters: median of the lower quartiles {np.median(list(q.values())):.3f} "
-          f"[{time.time() - t0:.0f}s]", flush=True)
-    tr = cd.writers_in("train")[:limit]
-    n_train = int(sum(1 for i in range(cd.n_data) if int(cd.writer[i]) in set(cd.writers_in("train"))))
-    need = None if target is None else max(0, target - n_train)
-    known = set(bank.writers)
-    cap_of = {cd.writers[w]: bank.style_metrics(cd.writers[w]).cap_height if cd.writers[w] in known else 700.0
-              for w in tr}
-    jobs = []
-    for w in tr:
-        mine = sorted({cd.chars[c] for (ww, c) in cd.by_wc if ww == w})
-        jobs.append((cd.writers[w], [c for c in mine if c in q and c != "√"]))
-    pairs = sum(len(c) for _, c in jobs)
-    print(f"{len(tr)} train writers, {pairs} writer-character pairs per round; train samples {n_train}"
-          + (f", target {target}: {need} to keep" if target else ""), flush=True)
-    stats = {"written": 0, "capped": 0, "too_long": 0, "candidates": 0, "kept": 0, "rounds": 0}
-    kept, by_group = [], {}
-    rounds = per if target is None else max_rounds
-    # on the CPU, writers in parallel processes; on a GPU (mps), GROUP writers' characters at a
-    # time as one batch, in this process
-    pool = mp.get_context("spawn").Pool(workers) if device == "cpu" else None
-    try:
-        for r in range(rounds):
-            batch = [(ckpt, w, chars, [100 + r], neatness, data) for w, chars in jobs]
-            cand = []
-            written = pool.imap_unordered(_write, batch) if pool else (
-                x for k in range(0, len(batch), GROUP) for x in _write_group(batch[k:k + GROUP], device))
-            for writer, rows in written:
-                for c, S, capped in rows:
-                    stats["written"] += 1
-                    if capped or not S:
-                        stats["capped"] += 1
-                        continue
-                    if sum(len(x) for x in S) > D.MAX_POINTS:
-                        stats["too_long"] += 1
-                        continue
-                    cand.append((writer, c, S, cap_of[writer]))
-            sc = flt.scores([(S, cap, c) for _, c, S, cap in cand])
-            for k, (w, c, S, _) in enumerate(cand):
-                g = by_group.setdefault(cs2.group_of(c), [0, 0])
-                g[1] += 1
-                if sc[k] >= q[c]:
-                    g[0] += 1
-                    kept.append((w, c, S))
-            stats["candidates"] += len(cand)
-            stats["rounds"] = r + 1
-            print(f"round {r + 1}: {len(cand)} written and not capped, kept {len(kept)} so far "
-                  f"[{time.time() - t0:.0f}s]", flush=True)
-            if need is not None and len(kept) >= need:
-                break
-    finally:
+    def __init__(self, settings: GenerationSettings):
+        from src.glyphbank.bank import get_bank
+        self.settings, self.started = settings, time.time()
+        self.bank = get_bank()
+        self.char_data = CharData(settings.data_path)
+        self.filter_reader = FilterReader()
+        self.thresholds, self.medians = measure_thresholds(self.char_data, self.filter_reader, self.bank)
+        print(f"thresholds for {len(self.thresholds)} characters: median of the lower quartiles "
+              f"{np.median(list(self.thresholds.values())):.3f} [{self.format_elapsed()}]", flush=True)
+        all_train_writers = self.char_data.list_writers_in("train")
+        self.writer_ids = all_train_writers[:settings.writer_limit]
+        is_train_writer = set(all_train_writers)
+        self.train_sample_count = sum(1 for index in range(self.char_data.sample_count)
+                                      if self.char_data.get_writer_id(index) in is_train_writer)
+        self.kept_needed = None if settings.target is None else max(0, settings.target - self.train_sample_count)
+        known = set(self.bank.writers)
+        self.cap_of = {self.char_data.writers[writer_id]: self.bank.measure_style(self.char_data.writers[writer_id]).cap_height
+                       if self.char_data.writers[writer_id] in known else UNKNOWN_WRITER_CAP_HEIGHT
+                       for writer_id in self.writer_ids}
+        self.counts = GenerationCounts()
+
+    def format_elapsed(self) -> str:
+        return f"{time.time() - self.started:.0f}s"
+
+    def list_writer_chars(self) -> list[tuple[str, tuple]]:
+        """(writer, the characters of theirs that have a threshold), per train writer."""
+        writer_chars = []
+        for writer_id in self.writer_ids:
+            chars = sorted({self.char_data.chars[char_id] for char_id in self.char_data.get_samples_by_char(writer_id)})
+            writer_chars.append((self.char_data.writers[writer_id],
+                                 tuple(char for char in chars if char in self.thresholds and char != "√")))
+        return writer_chars
+
+    def write_round(self, jobs: list[WritingJob], pool):
+        """Every job written: in parallel processes on the CPU, or WRITERS_PER_GPU_BATCH writers'
+        characters at a time as one batch on a GPU."""
         if pool:
-            pool.close()
-            pool.join()
-    if need is not None and len(kept) > need:
-        rng = np.random.default_rng(seed)
-        kept = [kept[k] for k in sorted(rng.choice(len(kept), need, replace=False))]
-    stats["kept"] = N = len(kept)
-    c2i = {c: i for i, c in enumerate(cd.chars)}
-    w2i = {w: i for i, w in enumerate(cd.writers)}
-    P = np.zeros((N, D.MAX_POINTS, 2), np.float32)
-    SI = np.full((N, D.MAX_POINTS), -1, np.int16)
-    n_arr = np.zeros(N, np.int32)
-    ci = np.zeros(N, np.int32)
-    wi = np.zeros(N, np.int32)
-    for j, (w, c, S) in enumerate(kept):
-        p = np.concatenate(S)
-        P[j, :len(p)] = p
-        SI[j, :len(p)] = np.repeat(np.arange(len(S)), [len(x) for x in S])
-        n_arr[j] = len(p)
-        ci[j], wi[j] = c2i[c], w2i[w]
-    np.savez_compressed(out_npz, pts=P, sids=SI, n=n_arr, char=ci, writer=wi, own=np.zeros(N, bool))
-    with open(out_npz, "rb") as f:
-        digest = hashlib.sha256(f.read()).hexdigest()
-    meta = {"built": time.strftime("%Y-%m-%d"), "model": os.path.basename(ckpt),
-            "filter": f"{os.path.relpath(flt.path, D.ROOT)} (not the judge or the broad reader)", "quantile": QUANTILE,
-            "threshold_data": "train-split UJI and Pendigits samples (own and built)",
-            "neatness": neatness, "writers": len(tr), "npz_sha256": digest, "target": target,
-            "train_samples_before": n_train, "data": D.config_hash(cd.meta), **stats,
-            "kept_by_group": {g: {"kept": v[0], "candidates": v[1], "share": v[0] / max(v[1], 1)} for g, v in by_group.items()},
-            "thresholds": q, "real_median": med}
-    with open(out_npz.replace(".npz", ".json"), "w") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=1)
-    print(f"{stats['written']} written in {stats['rounds']} rounds, {stats['capped']} capped, kept {N} "
-          f"({sum(v[0] for v in by_group.values()) / max(stats['candidates'], 1):.1%} of those not capped passed) "
-          f"[{time.time() - t0:.0f}s]")
-    for g, v in sorted(meta["kept_by_group"].items()):
-        print(f"  {g:7s} passed {v['kept']:6d} of {v['candidates']:6d} ({v['share']:.1%})")
-    return meta
+            return pool.imap_unordered(write_job, jobs)
+        return (written for start in range(0, len(jobs), WRITERS_PER_GPU_BATCH)
+                for written in write_jobs_together(jobs[start:start + WRITERS_PER_GPU_BATCH]))
+
+    def collect_candidates(self, written_rounds) -> list[tuple]:
+        """(writer, char, strokes, cap height) of what was written whole and not too long."""
+        candidates = []
+        for writer, rows in written_rounds:
+            for char, strokes, is_capped in rows:
+                self.counts.written += 1
+                if is_capped or not strokes:
+                    self.counts.capped += 1
+                    continue
+                if sum(len(stroke) for stroke in strokes) > MAX_POINTS:
+                    self.counts.too_long += 1
+                    continue
+                candidates.append((writer, char, strokes, self.cap_of[writer]))
+        return candidates
+
+    def keep_passing(self, candidates: list[tuple], kept: list) -> None:
+        """Add the candidates the filter scores at or above their character's threshold to kept."""
+        scores = self.filter_reader.score([(strokes, cap, char) for _, char, strokes, cap in candidates])
+        for index, (writer, char, strokes, _) in enumerate(candidates):
+            group_counts = self.counts.by_group.setdefault(cs2.get_group(char), [0, 0])
+            group_counts[1] += 1
+            if scores[index] >= self.thresholds[char]:
+                group_counts[0] += 1
+                kept.append((writer, char, strokes))
+        self.counts.candidates += len(candidates)
+
+    def run(self) -> list[tuple]:
+        """[(writer, char, strokes)] kept, cut down to what the target needs."""
+        settings = self.settings
+        writer_chars = self.list_writer_chars()
+        print(f"{len(self.writer_ids)} train writers, {sum(len(chars) for _, chars in writer_chars)} writer-character "
+              f"pairs per round; train samples {self.train_sample_count}"
+              + (f", target {settings.target}: {self.kept_needed} to keep" if settings.target else ""), flush=True)
+        kept = []
+        rounds = settings.rounds if settings.target is None else settings.max_rounds
+        pool = mp.get_context("spawn").Pool(settings.worker_count) if settings.device == "cpu" else None
+        try:
+            for round_number in range(rounds):
+                jobs = [WritingJob(settings, writer, chars, 100 + round_number) for writer, chars in writer_chars]
+                candidates = self.collect_candidates(self.write_round(jobs, pool))
+                self.keep_passing(candidates, kept)
+                self.counts.rounds = round_number + 1
+                print(f"round {round_number + 1}: {len(candidates)} written and not capped, kept {len(kept)} so far "
+                      f"[{self.format_elapsed()}]", flush=True)
+                if self.kept_needed is not None and len(kept) >= self.kept_needed:
+                    break
+        finally:
+            if pool:
+                pool.close()
+                pool.join()
+        if self.kept_needed is not None and len(kept) > self.kept_needed:
+            rng = np.random.default_rng(settings.seed)
+            kept = [kept[index] for index in sorted(rng.choice(len(kept), self.kept_needed, replace=False))]
+        self.counts.kept = len(kept)
+        return kept
+
+    def save(self, kept: list[tuple]) -> dict:
+        """Save the kept characters (the data's layout and indices) and the record; the record."""
+        settings, counts = self.settings, self.counts
+        char_ids = {char: index for index, char in enumerate(self.char_data.chars)}
+        writer_ids = {writer: index for index, writer in enumerate(self.char_data.writers)}
+        points, stroke_ids, point_counts = pack_samples(
+            [np.concatenate(strokes) for _, _, strokes in kept],
+            [np.repeat(np.arange(len(strokes)), [len(stroke) for stroke in strokes]) for _, _, strokes in kept])
+        digest = save_npz_with_digest(settings.out_npz, pts=points, sids=stroke_ids, n=point_counts,
+                                      char=np.array([char_ids[char] for _, char, _ in kept], np.int32),
+                                      writer=np.array([writer_ids[writer] for writer, _, _ in kept], np.int32),
+                                      own=np.zeros(len(kept), bool))
+        record = {"built": time.strftime("%Y-%m-%d"), "model": os.path.basename(settings.checkpoint),
+                  "filter": f"{os.path.relpath(self.filter_reader.path, PROJECT_ROOT)} (not the judge or the broad reader)",
+                  "quantile": THRESHOLD_QUANTILE, "threshold_data": "train-split UJI and Pendigits samples (own and built)",
+                  "neatness": settings.neatness, "writers": len(self.writer_ids), "npz_sha256": digest,
+                  "target": settings.target, "train_samples_before": self.train_sample_count,
+                  "data": self.char_data.get_fingerprint(),
+                  "written": counts.written, "capped": counts.capped, "too_long": counts.too_long,
+                  "candidates": counts.candidates, "kept": counts.kept, "rounds": counts.rounds,
+                  "kept_by_group": {group: {"kept": kept_count, "candidates": candidate_count,
+                                            "share": kept_count / max(candidate_count, 1)}
+                                    for group, (kept_count, candidate_count) in counts.by_group.items()},
+                  "thresholds": self.thresholds, "real_median": self.medians}
+        with open(json_path_for(settings.out_npz), "w") as file:
+            json.dump(record, file, ensure_ascii=False, indent=1)
+        return record
+
+
+def describe_run(record: dict, elapsed: str) -> str:
+    passed = sum(group["kept"] for group in record["kept_by_group"].values())
+    lines = [(f"{record['written']} written in {record['rounds']} rounds, {record['capped']} capped, kept {record['kept']} "
+              f"({passed / max(record['candidates'], 1):.1%} of those not capped passed) [{elapsed}]")]
+    for group, counts in sorted(record["kept_by_group"].items()):
+        lines.append(f"  {group:7s} passed {counts['kept']:6d} of {counts['candidates']:6d} ({counts['share']:.1%})")
+    return "\n".join(lines)
+
+
+def build(settings: GenerationSettings) -> dict:
+    run = SelfTrainingRun(settings)
+    record = run.save(run.run())
+    print(describe_run(record, run.format_elapsed()))
+    return record
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", required=True)
-    ap.add_argument("--workers", type=int, default=6)
-    ap.add_argument("--per", type=int, default=GEN_PER)
-    ap.add_argument("--neatness", type=float, default=GEN_NEATNESS)
-    ap.add_argument("--limit", type=int, default=None, help="only the first N train writers (a quick check)")
-    ap.add_argument("--out", default=GEN_NPZ)
-    ap.add_argument("--data", default=D.OUT_NPZ, help="the training data they join (src/v2/data.py --out)")
-    ap.add_argument("--target", type=int, default=None,
-                    help="train samples in all (real + built + generated): write rounds until enough are kept")
-    ap.add_argument("--max-rounds", type=int, default=40)
-    ap.add_argument("--device", default="cpu", help="cpu (worker processes) or mps (batched, one process)")
-    args = ap.parse_args()
-    build(args.ckpt, args.workers, args.per, args.neatness, args.limit, args.out, args.data,
-          args.target, args.max_rounds, device=args.device)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--ckpt", required=True)
+    parser.add_argument("--workers", type=int, default=6)
+    parser.add_argument("--per", type=int, default=DEFAULT_ROUNDS)
+    parser.add_argument("--neatness", type=float, default=GENERATION_NEATNESS)
+    parser.add_argument("--limit", type=int, default=None, help="only the first N train writers (a quick check)")
+    parser.add_argument("--out", default=GENERATED_NPZ)
+    parser.add_argument("--data", default=v2_data.OUT_NPZ, help="the training data they join (src/v2/data.py --out)")
+    parser.add_argument("--target", type=int, default=None,
+                        help="train samples in all (real + built + generated): write rounds until enough are kept")
+    parser.add_argument("--max-rounds", type=int, default=40)
+    parser.add_argument("--device", default="cpu", help="cpu (worker processes) or mps (batched, one process)")
+    args = parser.parse_args()
+    build(GenerationSettings(checkpoint=args.ckpt, data_path=args.data, out_npz=args.out, worker_count=args.workers,
+                             rounds=args.per, neatness=args.neatness, writer_limit=args.limit, target=args.target,
+                             max_rounds=args.max_rounds, device=args.device))
 
 
 if __name__ == "__main__":

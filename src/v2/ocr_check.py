@@ -6,7 +6,7 @@ letters and digits, and for everything else the bank's built characters, which a
 design each, drawn with the writer's strokes. No real handwritten ∫, ∂, φ or ψ was in their
 training data. This reads four kinds of samples of the same characters with both:
 
-* omniglot: real handwriting, unfiltered (src/v2/extra.omniglot, before the audit drops any):
+* omniglot: real handwriting, unfiltered (src/v2/extra.load_omniglot_letters, before the audit drops any):
   20 people's Greek lower-case letters, and their Latin ones as a control.
 * hand: pen paths written here as a person would write the symbol (not the Hershey design),
   fitted to the character's usual extent, with random slant, width and wobble.
@@ -25,32 +25,40 @@ import argparse
 import collections
 import json
 import os
+from dataclasses import dataclass
 
 import numpy as np
 
 from src.eval import recognizer as rz
 from src.glyphbank.bank import GlyphBank
-from src.v2 import data as D
-from src.v2 import extra as X
-from src.v2 import reader as R
+from src.glyphbank.symbols import GlyphRequest
+from src.paths import CHECKPOINT_DIR, PROCESSED_DIR, V2_RESULTS_DIR
+from src.v2 import extra
+from src.v2.reader import (
+    INTEGRAL,
+    FormDrawer,
+    list_ellipse_points,
+    measure_form_extents,
+    shift_points,
+)
 
-ROOT = D.ROOT
-OUT = os.path.join(ROOT, "results", "v2", "ocr-check.json")
-SHEET = os.path.join(ROOT, "results", "v2", "ocr-check.png")
-CAP = 700.0
+OUT_PATH = os.path.join(V2_RESULTS_DIR, "ocr-check.json")
+SHEET_PATH = os.path.join(V2_RESULTS_DIR, "ocr-check.png")
+CAP_HEIGHT = 700.0
 TARGETS = "∫∬∮∂∉ΠΨψφϕδγμηλπθΣ"
 VARIANTS = 40
+REPEATS = 4               # per test writer: the bank's and the model's characters, seeds 0-3
+NEATNESS = 0.7
 
 
 # ---- hand-written pen paths ----------------------------------------------------------------------
 # Per character: (width / height, strokes); a stroke is ("c", points) for a smooth curve through
 # the points or ("p", points) for straight segments. Points in a unit box: x right, y down, (0, 0)
-# the top left of the character's usual extent, (1, 1) its bottom right (src/v2/reader.pen_path).
-_INT = [(0.95, 0.06), (0.8, 0.0), (0.62, 0.04), (0.55, 0.2), (0.5, 0.5), (0.45, 0.8), (0.38, 0.96), (0.2, 1.0), (0.05, 0.94)]
+# the top left of the character's usual extent, (1, 1) its bottom right (src/v2/reader.FormDrawer).
 HAND = {
-    "∫": (0.42, [("c", _INT)]),
-    "∬": (0.75, [("c", [(x * 0.55, y) for x, y in _INT]), ("c", [(0.45 + x * 0.55, y) for x, y in _INT])]),
-    "∮": (0.6, [("c", [(0.2 + x * 0.6, y) for x, y in _INT]), ("c", R.ellipse(0.5, 0.5, 0.42, 0.14))]),
+    "∫": (0.42, [("c", INTEGRAL)]),
+    "∬": (0.75, [("c", shift_points(INTEGRAL, 0, 0.55)), ("c", shift_points(INTEGRAL, 0.45, 0.55))]),
+    "∮": (0.6, [("c", shift_points(INTEGRAL, 0.2, 0.6)), ("c", list_ellipse_points((0.5, 0.5), (0.42, 0.14)))]),
     "∂": (0.7, [("c", [(0.15, 0.2), (0.35, 0.03), (0.6, 0.0), (0.8, 0.12), (0.88, 0.4), (0.8, 0.72), (0.6, 0.95),
                        (0.35, 1.0), (0.15, 0.88), (0.12, 0.68), (0.3, 0.52), (0.6, 0.5), (0.85, 0.6)])]),
     "∉": (0.75, [("c", [(0.9, 0.12), (0.6, 0.08), (0.3, 0.18), (0.15, 0.5), (0.3, 0.82), (0.6, 0.92), (0.9, 0.88)]),
@@ -60,7 +68,7 @@ HAND = {
                  ("p", [(0.5, 0.0), (0.5, 1.0)])]),
     "ψ": (0.8, [("c", [(0.0, 0.3), (0.08, 0.3), (0.12, 0.5), (0.2, 0.68), (0.5, 0.76), (0.8, 0.68), (0.92, 0.45), (0.95, 0.3)]),
                 ("p", [(0.5, 0.0), (0.5, 1.0)])]),
-    "φ": (0.8, [("c", R.ellipse(0.5, 0.5, 0.45, 0.22)), ("p", [(0.5, 0.0), (0.5, 1.0)])]),
+    "φ": (0.8, [("c", list_ellipse_points((0.5, 0.5), (0.45, 0.22))), ("p", [(0.5, 0.0), (0.5, 1.0)])]),
     "ϕ": (0.8, [("c", [(0.3, 0.25), (0.1, 0.45), (0.2, 0.68), (0.5, 0.72), (0.85, 0.6), (0.9, 0.38), (0.7, 0.25),
                        (0.5, 0.35), (0.45, 0.6), (0.4, 1.0)])]),
     "δ": (0.6, [("c", [(0.85, 0.08), (0.6, 0.0), (0.35, 0.05), (0.3, 0.2), (0.55, 0.38), (0.85, 0.6), (0.85, 0.85),
@@ -74,127 +82,157 @@ HAND = {
     "λ": (0.7, [("c", [(0.1, 0.0), (0.3, 0.05), (0.55, 0.5), (0.9, 1.0)]), ("p", [(0.5, 0.4), (0.1, 1.0)])]),
     "π": (0.9, [("c", [(0.0, 0.15), (0.2, 0.02), (1.0, 0.0)]), ("p", [(0.3, 0.03), (0.25, 1.0)]),
                 ("c", [(0.7, 0.02), (0.72, 0.8), (0.85, 1.0)])]),
-    "θ": (0.6, [("c", R.ellipse(0.5, 0.5, 0.48, 0.5, n=11)), ("p", [(0.05, 0.5), (0.95, 0.5)])]),
+    "θ": (0.6, [("c", list_ellipse_points((0.5, 0.5), (0.48, 0.5), count=11)), ("p", [(0.05, 0.5), (0.95, 0.5)])]),
     "Σ": (0.8, [("p", [(0.95, 0.05), (0.0, 0.0), (0.55, 0.5), (0.0, 1.0), (1.0, 0.95)])]),
 }
+
+
+# ---- samples -----------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class CheckSettings:
+    checkpoint: str
+    data_path: str
+    device: str = "cpu"
+
+
+def list_test_writers(data_path: str) -> list[str]:
+    with open(data_path) as file:
+        return sorted(writer for writer, split in json.load(file)["split"].items() if split == "test")
+
+
+def build_sample_sets(bank: GlyphBank, settings: CheckSettings) -> dict[str, list[tuple[str, list[np.ndarray]]]]:
+    """name -> [(char, strokes)]: Omniglot's Greek and Latin (unfiltered), HAND's pen paths, and
+    the glyph bank's and the model's characters for the test writers."""
+    from src.v2.data import draw_bank_glyph
+    from src.v2.sample import ModelWriter, SamplingRequest
+    rng = np.random.default_rng(0)
+    point_spacing = extra.measure_uji_point_spacing(bank)
+    omniglot, _ = extra.load_omniglot_letters(bank, point_spacing)
+    sets = {"omniglot-greek": [(sample["char"], sample["strokes"]) for sample in omniglot if sample["writer"].startswith("omg_greek")],
+            "omniglot-latin": [(sample["char"], sample["strokes"]) for sample in omniglot if sample["writer"].startswith("omg_latin")]}
+    extents = measure_form_extents(bank, TARGETS)
+    drawer = FormDrawer(point_spacing, rng)
+    sets["hand"] = [(char, drawer.draw(HAND[char], extents[char])) for char in TARGETS for _ in range(VARIANTS)]
+    sets["bank"], sets["model"] = [], []
+    writer = ModelWriter(settings.checkpoint, device=settings.device)
+    for style in list_test_writers(settings.data_path):
+        for repeat in range(REPEATS):
+            for char in TARGETS:
+                try:
+                    request = GlyphRequest(writer=style, position=repeat, seed=repeat, neatness=NEATNESS)
+                    sets["bank"].append((char, draw_bank_glyph(bank, request, char)))
+                except KeyError:
+                    pass
+            chars = [char for char in TARGETS if writer.can_write(char)]
+            try:
+                written = writer.write_chars(chars, SamplingRequest(style, repeat, NEATNESS))
+            except (KeyError, ValueError):
+                continue
+            sets["model"] += [(char, strokes) for char, (strokes, _) in zip(chars, written) if strokes]
+    return sets
+
+
 # ---- reading -----------------------------------------------------------------------------------
-def read(P: np.ndarray, classes: list[str], labels: list[str]) -> dict:
-    from src.pipeline.audit import group_probs
-    G, _groups, g2i = group_probs(P, classes)
-    per = collections.defaultdict(lambda: {"n": 0, "read": 0, "p": 0.0, "as": collections.Counter()})
-    for i, c in enumerate(labels):
-        g = g2i[rz.lenient_group(c)]
-        top = classes[int(P[i].argmax())]
-        r = per[c]
-        r["n"] += 1
-        r["read"] += int(rz.lenient_group(top) == rz.lenient_group(c))
-        r["p"] += float(G[i, g])
-        if rz.lenient_group(top) != rz.lenient_group(c):
-            r["as"][top] += 1
-    return {c: {"n": r["n"], "read": round(r["read"] / r["n"], 3), "p": round(r["p"] / r["n"], 3),
-                "read_as": "".join(k for k, _ in r["as"].most_common(4))} for c, r in per.items()}
+def summarize_readings(probabilities: np.ndarray, classes: list[str], labels: list[str]) -> dict:
+    """Per character: how often the top reading is in the label's look-alike group, the mean p of
+    that group, and the four commonest other readings."""
+    group_probabilities, column_of = rz.sum_by_lookalike_group(probabilities, classes)
+    per_char = collections.defaultdict(lambda: {"n": 0, "read": 0, "p": 0.0, "as": collections.Counter()})
+    for index, label in enumerate(labels):
+        top_reading = classes[int(probabilities[index].argmax())]
+        counts = per_char[label]
+        counts["n"] += 1
+        counts["read"] += int(rz.is_read_as_same(top_reading, label))
+        counts["p"] += float(group_probabilities[index, column_of[rz.get_lookalike_group(label)]])
+        if not rz.is_read_as_same(top_reading, label):
+            counts["as"][top_reading] += 1
+    return {char: {"n": counts["n"], "read": round(counts["read"] / counts["n"], 3), "p": round(counts["p"] / counts["n"], 3),
+                   "read_as": "".join(reading for reading, _ in counts["as"].most_common(4))}
+            for char, counts in per_char.items()}
+
+
+def get_overall_read_share(summary: dict) -> float:
+    return round(sum(row["n"] * row["read"] for row in summary.values()) / max(1, sum(row["n"] for row in summary.values())), 3)
+
+
+def load_readers(device: str) -> dict:
+    """name -> a reader with .classes and .read_probabilities(images): the fold recognizers, the
+    judge, and the broad reader once it exists."""
+    from src import weights
+    from src.pipeline.audit import FoldEnsemble
+    readers = {"fold": FoldEnsemble(device), "judge": rz.Recognizer(device=device)}
+    if weights.has_checkpoint(rz.BROAD_READER_CHECKPOINT):
+        readers["broad"] = rz.Recognizer(rz.BROAD_READER_CHECKPOINT, device)
+    return readers
+
+
+def read_sample_sets(sets: dict, readers: dict) -> dict:
+    """name -> {"samples", <reader>: per-character summary, <reader>_overall: share read}."""
+    results = {}
+    for name, items in sets.items():
+        labels = [char for char, _ in items]
+        images = np.stack([rz.draw_image(strokes, CAP_HEIGHT) for _, strokes in items])
+        results[name] = {"samples": len(items)}
+        for reader_name, reader in readers.items():
+            results[name][reader_name] = summarize_readings(reader.read_probabilities(images), reader.classes, labels)
+        for reader_name in readers:
+            results[name][f"{reader_name}_overall"] = get_overall_read_share(results[name][reader_name])
+        print(f"{name}: {len(items)} samples; read (look-alike group) fold {results[name]['fold_overall']:.1%}, "
+              f"judge {results[name]['judge_overall']:.1%}"
+              + (f", broad reader {results[name]['broad_overall']:.1%}" if "broad" in readers else ""), flush=True)
+    return results
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--checkpoint", default=os.path.join(ROOT, "results", "checkpoints", "hws-v2.1-small-final.pt"))
-    ap.add_argument("--data", default=os.path.join(ROOT, "data", "processed", "v2_chars-2.1.json"))
-    ap.add_argument("--device", default="cpu")
-    args = ap.parse_args()
-    import torch
-
-    from src.pipeline.audit import FoldEnsemble
-    from src.v2.sample import V2Writer
-    rng = np.random.default_rng(0)
-    bank = GlyphBank()
-    step = X.uji_step(bank)
-    ens = FoldEnsemble(args.device)
-    judge = rz.Recognizer(device=args.device)
-    jnet = judge.net
-    from src import weights
-    broad = R.Reader(device=args.device) if weights.exists(R.CKPT) else None
-    with open(args.data) as f:
-        test_writers = sorted(w for w, s in json.load(f)["split"].items() if s == "test")
-    sets: dict[str, list[tuple[str, list[np.ndarray]]]] = {}
-    # real: Omniglot, unfiltered
-    omg, _ = X.omniglot(bank, step)
-    sets["omniglot-greek"] = [(s["char"], s["strokes"]) for s in omg if s["writer"].startswith("omg_greek")]
-    sets["omniglot-latin"] = [(s["char"], s["strokes"]) for s in omg if s["writer"].startswith("omg_latin")]
-    # hand-written pen paths
-    ext = R.extents(bank, TARGETS)
-    sets["hand"] = [(c, R.pen_path(HAND[c], ext[c], step, rng)) for c in TARGETS for _ in range(VARIANTS)]
-    # the glyph bank's built characters and the model's, for the test writers
-    sets["bank"], sets["model"] = [], []
-    writer = V2Writer(args.checkpoint, device=args.device)
-    for w in test_writers:
-        for rep in range(4):
-            for c in TARGETS:
-                try:
-                    sets["bank"].append((c, D.bank_glyph(bank, w, c, rep, rep, 0.7)))
-                except KeyError:
-                    pass
-            chars = [c for c in TARGETS if writer.can_write(c)]
-            try:
-                res = writer.write_chars(chars, w, seed=rep, neatness=0.7)
-            except (KeyError, ValueError):
-                continue
-            sets["model"] += [(c, S) for c, (S, _) in zip(chars, res) if S]
-    out = {"checkpoint": os.path.basename(args.checkpoint), "test_writers": test_writers, "sets": {}}
-    for name, items in sets.items():
-        labels = [c for c, _ in items]
-        imgs = np.stack([(rz.rasterise(S, CAP) * 255).astype(np.uint8) for _, S in items])
-        from src.pipeline.audit import softmax
-        Pf = ens.probs(imgs)
-        Pj = softmax(jnet, imgs, args.device)
-        out["sets"][name] = {"samples": len(items), "fold": read(Pf, ens.classes, labels), "judge": read(Pj, judge.classes, labels)}
-        if broad:
-            out["sets"][name]["broad"] = read(broad.probs(imgs), broad.classes, labels)
-        for who in ("fold", "judge", "broad")[: 3 if broad else 2]:
-            r = out["sets"][name][who]
-            tot = sum(v["n"] * v["read"] for v in r.values()) / max(1, sum(v["n"] for v in r.values()))
-            out["sets"][name][f"{who}_overall"] = round(tot, 3)
-        print(f"{name}: {len(items)} samples; read (look-alike group) fold {out['sets'][name]['fold_overall']:.1%}, "
-              f"judge {out['sets'][name]['judge_overall']:.1%}"
-              + (f", broad reader {out['sets'][name]['broad_overall']:.1%}" if broad else ""), flush=True)
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    with open(OUT, "w") as f:
-        json.dump(out, f, ensure_ascii=False, indent=1)
-    draw(sets, out, SHEET)
-    del torch
-    print(f"-> {OUT}, {SHEET}")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--checkpoint", default=os.path.join(CHECKPOINT_DIR, "hws-v2.1-small-final.pt"))
+    parser.add_argument("--data", default=os.path.join(PROCESSED_DIR, "v2_chars-2.1.json"))
+    parser.add_argument("--device", default="cpu")
+    args = parser.parse_args()
+    settings = CheckSettings(args.checkpoint, args.data, args.device)
+    sets = build_sample_sets(GlyphBank(), settings)
+    results = {"checkpoint": os.path.basename(args.checkpoint), "test_writers": list_test_writers(args.data),
+               "sets": read_sample_sets(sets, load_readers(args.device))}
+    os.makedirs(os.path.dirname(OUT_PATH), exist_ok=True)
+    with open(OUT_PATH, "w") as file:
+        json.dump(results, file, ensure_ascii=False, indent=1)
+    save_sheet(sets, results, SHEET_PATH)
+    print(f"-> {OUT_PATH}, {SHEET_PATH}")
 
 
-def draw(sets, out, path, per: int = 4):
+def save_sheet(sets: dict, results: dict, path: str) -> None:
+    """Four samples of each target from each set, with what the judge (and broad reader) read."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    rows = [c for c in TARGETS]
+    per_set = 4
     names = ["omniglot-greek", "hand", "bank", "model"]
-    fig, axes = plt.subplots(len(rows), per * len(names), figsize=(per * len(names) * 0.8, len(rows) * 0.9))
-    for r, c in enumerate(rows):
-        for k, name in enumerate(names):
-            items = [S for ch, S in sets[name] if ch == c][:per]
-            for j in range(per):
-                ax = axes[r, k * per + j]
-                ax.axis("off")
-                if j < len(items):
-                    for s in items[j]:
-                        ax.plot(s[:, 0], -s[:, 1], "k-", lw=1)
-                    ax.set_aspect("equal")
-                if j == 0 and k == 0:
-                    ax.set_title(c, loc="left", fontsize=9)
-                if r == 0 and j == 0:
-                    ax.text(0, 1.6, name, transform=ax.transAxes, fontsize=8)
-    for r, c in enumerate(rows):
-        bits = []
+    figure, axes = plt.subplots(len(TARGETS), per_set * len(names), figsize=(per_set * len(names) * 0.8, len(TARGETS) * 0.9))
+    for row, char in enumerate(TARGETS):
+        for column, name in enumerate(names):
+            samples = [strokes for label, strokes in sets[name] if label == char][:per_set]
+            for slot in range(per_set):
+                axis = axes[row, column * per_set + slot]
+                axis.axis("off")
+                if slot < len(samples):
+                    for stroke in samples[slot]:
+                        axis.plot(stroke[:, 0], -stroke[:, 1], "k-", lw=1)
+                    axis.set_aspect("equal")
+                if slot == 0 and column == 0:
+                    axis.set_title(char, loc="left", fontsize=9)
+                if row == 0 and slot == 0:
+                    axis.text(0, 1.6, name, transform=axis.transAxes, fontsize=8)
+    set_results = results["sets"]
+    for row, char in enumerate(TARGETS):
+        parts = []
         for name in names:
-            v = out["sets"][name]["judge"].get(c)
-            b = out["sets"][name].get("broad", {}).get(c)
-            bits.append((f"{name} {v['read']:.0%}" + (f"/{b['read']:.0%}" if b else "")) if v else f"{name} -")
-        who = "judge/broad" if "broad" in out["sets"]["hand"] else "judge"
-        axes[r, -1].text(1.05, 0.5, f"{who}: " + ", ".join(bits), transform=axes[r, -1].transAxes, fontsize=7, va="center")
-    fig.savefig(path, dpi=110, bbox_inches="tight")
-    plt.close(fig)
+            judged = set_results[name]["judge"].get(char)
+            broad = set_results[name].get("broad", {}).get(char)
+            parts.append((f"{name} {judged['read']:.0%}" + (f"/{broad['read']:.0%}" if broad else "")) if judged else f"{name} -")
+        readers = "judge/broad" if "broad" in set_results["hand"] else "judge"
+        axes[row, -1].text(1.05, 0.5, f"{readers}: " + ", ".join(parts), transform=axes[row, -1].transAxes, fontsize=7, va="center")
+    figure.savefig(path, dpi=110, bbox_inches="tight")
+    plt.close(figure)
 
 
 if __name__ == "__main__":

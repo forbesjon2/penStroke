@@ -34,12 +34,12 @@ Write something and save it as a picture and as an animation. Run Python from th
 root folder, since the code imports as `src`. The glyph bank needs no download.
 
 ```python
-from src.hws import write
-from src.eval.render import animate, render_runs
+from src.hws import WriteOptions, write
+from src.eval.render import AnimationSettings, save_gif, save_runs_image
 
-out = write("x² + 2x = 15", style="trn_UJI_W01")
-render_runs([out], "hello.png")      # a still picture
-animate(out, "hello.gif")            # the pen writing it; speed=2 plays it twice as fast
+out = write("x² + 2x = 15", WriteOptions(style="trn_UJI_W01"))
+save_runs_image([out], "hello.png")  # a still picture
+save_gif(out, "hello.gif")           # the pen writing it; AnimationSettings(speed=2) plays it twice as fast
 ```
 
 To write with the model, download its weights once (36 MB):
@@ -52,7 +52,7 @@ hf download forbesjon2/penstroke --include "*.safetensors" --local-dir results/c
 Then pass `backend="v2"`:
 
 ```python
-out = write(r"x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}", style="trn_UJI_W01", backend="v2")
+out = write(r"x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}", WriteOptions(style="trn_UJI_W01", backend="v2"))
 ```
 
 ## Writers
@@ -73,13 +73,13 @@ test writers in training: `trn_UJI_W09`, `trn_UPV_W25`, `trn_UPV_W31`, `trn_UPV_
 ## What `write()` returns
 
 ```python
-out = write(text, style="trn_UJI_W01", seed=0, neatness=0.5, backend="glyphbank")
+out = write(text, WriteOptions(style="trn_UJI_W01", seed=0, neatness=0.5, backend="glyphbank"))
 out["strokes"]     # [[[x, y, t], ...], ...]: points in order, t in seconds from the start
 out["baseline"]    # 0; y grows downwards (the SVG convention)
 out["x_height"], out["cap_height"], out["advance"]    # font units; a digit is about 700 high
 ```
 
-- The same `(text, style, seed, neatness)` gives the same strokes for a given backend version.
+- The same text and `WriteOptions` (`style`, `seed`, `neatness`) give the same strokes for a given backend version.
 - `neatness` (0 to 1) trades variety for tidiness.
 - `backend`:
   - `"glyphbank"` (default);
@@ -97,7 +97,7 @@ The glyph bank writes a writer's own samples:
 - for UJI writers, also `¡¿ªº€ á é í ó ú ñ ü` and their capitals.
 
 It builds about 880 more characters for that same writer (`src/glyphbank/symbols.py`;
-`get_bank().supported(style)` lists them):
+`get_bank().list_writable_chars(style)` lists them):
 
 - **Superscripts and subscripts** (`² ³ ⁿ ⁺ ₁ ₓ ᵢ ...`, every Unicode `<super>` and `<sub>`
   character): the writer's own digit or letter, shrunk, raised or lowered, plus slight smooth

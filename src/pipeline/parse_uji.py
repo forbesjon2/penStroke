@@ -11,62 +11,52 @@ No timestamps: timing is synthesised later by the speed model.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
 
-_WORD_RE = re.compile(r"^WORD (\S+) (\S+)\s*$")
-_NUMSTROKES_RE = re.compile(r"^NUMSTROKES (\d+)\s*$")
-_POINTS_RE = re.compile(r"^POINTS (\d+) # (.*)$")
+from src.pipeline.normalize import RawSample
+
+WORD_PATTERN = re.compile(r"^WORD (\S+) (\S+)\s*$")
+STROKE_COUNT_PATTERN = re.compile(r"^NUMSTROKES (\d+)\s*$")
+POINTS_PATTERN = re.compile(r"^POINTS (\d+) # (.*)$")
 
 
-@dataclass
-class RawSample:
-    char: str
-    writer: str            # e.g. trn_UJI_W01
-    rep: str               # "01" / "02"
-    strokes: list = field(default_factory=list)  # list of list[(x, y)]
-
-    @property
-    def n_points(self) -> int:
-        return sum(len(s) for s in self.strokes)
+def parse_points_line(match: re.Match, sample: RawSample) -> list[tuple[int, int]]:
+    """One stroke's (x, y) points from a POINTS line (UJI writes one per stroke, in order)."""
+    count = int(match.group(1))
+    values = [int(value) for value in match.group(2).split()]
+    if len(values) != 2 * count:
+        raise ValueError(f"bad POINTS line for {sample.char} {sample.writer}: {count} points, {len(values)//2} coords")
+    return list(zip(values[0::2], values[1::2]))
 
 
 def parse_uji(path: str) -> list[RawSample]:
     """Parse ujipenchars2.txt into RawSamples."""
     samples: list[RawSample] = []
-    cur: RawSample | None = None
-    pending_strokes = 0
-    with open(path, encoding="utf-8") as fh:
-        for line in fh:
+    current: RawSample | None = None
+    strokes_left = 0
+    with open(path, encoding="utf-8") as file:
+        for line in file:
             line = line.strip()
             if not line or line.startswith("//"):
                 continue
-            m = _WORD_RE.match(line)
-            if m:
-                char, session = m.group(1), m.group(2)
-                writer, _, rep = session.rpartition("-")
-                cur = RawSample(char=char, writer=writer, rep=rep)
-                samples.append(cur)
-                pending_strokes = 0
+            match = WORD_PATTERN.match(line)
+            if match:
+                char, session = match.group(1), match.group(2)
+                writer, _, repetition = session.rpartition("-")
+                current = RawSample(char=char, writer=writer, repetition=repetition)
+                samples.append(current)
+                strokes_left = 0
                 continue
-            m = _NUMSTROKES_RE.match(line)
-            if m and cur is not None:
-                pending_strokes = int(m.group(1))
-                cur.strokes = []
+            match = STROKE_COUNT_PATTERN.match(line)
+            if match and current is not None:
+                strokes_left = int(match.group(1))
+                current.strokes = []
                 continue
-            m = _POINTS_RE.match(line)
-            if m and cur is not None and pending_strokes > 0:
-                n = int(m.group(1))
-                vals = [int(v) for v in m.group(2).split()]
-                if len(vals) != 2 * n:
-                    raise ValueError(f"bad POINTS line for {cur.char} {cur.writer}: {n} points, {len(vals)//2} coords")
-                # one POINTS line per stroke; split evenly is wrong in general,
-                # but UJI writes one POINTS line per stroke in order.
-                cur.strokes.append(list(zip(vals[0::2], vals[1::2])))
-                pending_strokes -= 1
-                continue
+            match = POINTS_PATTERN.match(line)
+            if match and current is not None and strokes_left > 0:
+                current.strokes.append(parse_points_line(match, current))
+                strokes_left -= 1
     # sanity: every sample fully parsed
-    for s in samples:
-        if not s.strokes or s.n_points == 0:
-            raise ValueError(f"empty sample: {s.char} {s.writer}-{s.rep}")
+    for sample in samples:
+        if not sample.strokes or sample.count_points() == 0:
+            raise ValueError(f"empty sample: {sample.char} {sample.writer}-{sample.repetition}")
     return samples
-

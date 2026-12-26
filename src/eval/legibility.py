@@ -24,145 +24,194 @@ import json
 import multiprocessing as mp
 import os
 import time
+from dataclasses import dataclass
 
 import numpy as np
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-OUT = os.path.join(ROOT, "results", "legibility")
+from src.paths import PROCESSED_DIR, RESULTS_DIR
+
+OUT_DIR = os.path.join(RESULTS_DIR, "legibility")
 
 
-def writers_of(split: str = "test", letters: bool = True) -> list[str]:
-    """The writers of a split (meta.json); letters: only those who wrote letters (not Pendigits)."""
-    with open(os.path.join(ROOT, "data", "processed", "meta.json")) as f:
-        meta = json.load(f)
-    out = {m["writer"] for m in meta if m["split"] == split and (not letters or m["char"].isalpha())}
-    return sorted(out)
+@dataclass(frozen=True)
+class ScoringSettings:
+    """Who writes and how, for the legibility and spacing checks. kind: "v2" (a checkpoint's
+    model), "v2-glyphbank" (the glyph bank's characters placed by v2 layout) or "glyphbank";
+    writers: None for the split's letter writers."""
+    kind: str
+    checkpoint: str | None = None
+    writers: tuple | None = None
+    seeds: tuple = (0,)
+    neatness: float = 0.9
+    worker_count: int = 4
+    split: str = "test"
+
+    def list_writers(self) -> list[str]:
+        return list(self.writers or list_split_writers(self.split))
+
+
+@dataclass(frozen=True)
+class WritingJob:
+    """What one worker writes: every one of `items` (characters or words) for one writer."""
+    settings: ScoringSettings
+    writer: str
+    items: tuple
+
+
+def list_split_writers(split: str = "test", has_letters: bool = True) -> list[str]:
+    """The writers of a split (meta.json); has_letters: only those who wrote letters (not Pendigits)."""
+    with open(os.path.join(PROCESSED_DIR, "meta.json")) as file:
+        samples = json.load(file)
+    return sorted({sample["writer"] for sample in samples
+                   if sample["split"] == split and (not has_letters or sample["char"].isalpha())})
 
 
 @functools.lru_cache(maxsize=1)
-def _splits() -> dict:
-    with open(os.path.join(ROOT, "data", "processed", "meta.json")) as f:
-        return {m["writer"]: m["split"] for m in json.load(f)}
+def _load_splits() -> dict:
+    with open(os.path.join(PROCESSED_DIR, "meta.json")) as file:
+        return {sample["writer"]: sample["split"] for sample in json.load(file)}
 
 
-def split_of(writer: str) -> str:
-    return _splits().get(writer, "unknown")
+def get_split(writer: str) -> str:
+    return _load_splits().get(writer, "unknown")
 
 
-def _write_all(args):
-    """One writer: write every character, return [(char, strokes, stopped)]."""
-    kind, ckpt, writer, chars, seeds, neatness = args
+def write_every_char(job: WritingJob):
+    """One writer: every character with every seed, [(char, strokes, stopped)]. Runs in a worker."""
     import torch
     torch.set_num_threads(1)
-    out = []
-    if kind == "v2":
+    settings = job.settings
+    if settings.kind == "v2":
         from src.v2.evaluate import write_singles
-        out = write_singles(ckpt, writer, chars, seeds, neatness)
-    else:
-        from src.glyphbank.bank import get_bank
-        bank = get_bank()
-        for c in chars:
-            for sd in seeds:
-                try:
-                    o = bank.write(c, style=writer, seed=sd, neatness=neatness)
-                except ValueError:
-                    continue
-                out.append((c, o["strokes"], True))
-    return writer, out
+        return job.writer, write_singles(job)
+    from src.glyphbank.compositor import get_compositor
+    from src.write_options import WriteOptions
+    written = []
+    for char in job.items:
+        for seed in settings.seeds:
+            try:
+                run = get_compositor().write(char, WriteOptions(style=job.writer, seed=seed, neatness=settings.neatness))
+            except ValueError:
+                continue
+            written.append((char, run["strokes"], True))
+    return job.writer, written
 
 
-def score(kind: str, ckpt: str | None, chars: list[str], writers=None, seeds=(0,), neatness=0.9,
-          workers: int = 4, split: str = "test") -> dict:
-    from src import charset as cs
-    from src.eval.recognizer import BROAD_CKPT, Recognizer, lenient_group
+def has_ink(strokes) -> bool:
+    return bool(strokes) and sum(len(stroke) for stroke in strokes) > 0
+
+
+def score_legibility(chars: list[str], settings: ScoringSettings) -> dict:
+    """How often the judge (and the broad reader, where it exists) reads what was written as the
+    intended character: overall, per group and per character."""
+    from src import weights
+    from src.eval.recognizer import BROAD_READER_CHECKPOINT, Recognizer
     from src.glyphbank.bank import get_bank
     judge = Recognizer()
     # the broad reader (src/v2/reader.py), where it exists: a second score that doesn't ask for the
     # glyph bank's one design of each symbol
-    from src import weights
-    broad = Recognizer(BROAD_CKPT) if weights.exists(BROAD_CKPT) else None
+    broad = Recognizer(BROAD_READER_CHECKPOINT) if weights.has_checkpoint(BROAD_READER_CHECKPOINT) else None
     known = set(judge.classes)
-    chars = [c for c in chars if c in known]
+    chars = [char for char in chars if char in known]
+    writers = settings.list_writers()
+    jobs = [WritingJob(settings, writer, tuple(chars)) for writer in writers]
+    with mp.get_context("spawn").Pool(min(settings.worker_count, len(jobs))) as pool:
+        written = pool.map(write_every_char, jobs)
     bank = get_bank()
-    writers = list(writers or writers_of(split))
-    jobs = [(kind, ckpt, w, chars, list(seeds), neatness) for w in writers]
-    with mp.get_context("spawn").Pool(min(workers, len(jobs))) as pool:
-        written = pool.map(_write_all, jobs)
     rows = []
-    for w, items in written:
-        cap = bank.style_metrics(w).cap_height
-        good = [(c, S, st) for c, S, st in items if S and sum(len(s) for s in S) > 0]
-        batch = [([np.asarray(s)[:, :2] for s in S], cap) for _, S, _ in good]
-        preds = judge.recognize(batch)
-        preds_b = broad.recognize(batch) if broad and batch else [None] * len(good)
-        for (c, _, stopped), p, pb in zip(good, preds, preds_b):
-            r = {"writer": w, "char": c, "pred": p, "stopped": bool(stopped),
-                 "strict": stopped and p == c,
-                 "lenient": stopped and lenient_group(p) == lenient_group(c)}
-            if broad:
-                r["pred_broad"] = pb
-                r["lenient_broad"] = stopped and lenient_group(pb) == lenient_group(c)
-            rows.append(r)
-        for c, S, stopped in items:
-            if not S or sum(len(s) for s in S) == 0:
-                rows.append({"writer": w, "char": c, "pred": "", "stopped": bool(stopped), "strict": False, "lenient": False,
-                             **({"pred_broad": "", "lenient_broad": False} if broad else {})})
-    group_of = {}
-    for g, (cs_chars, _) in cs.GROUPS.items():
-        for c in cs_chars:
-            group_of.setdefault(c, g)
+    for writer, items in written:
+        rows += read_written_chars(writer, items, (judge, broad), bank.measure_style(writer).cap_height)
+    return {"overall": summarize_rows(rows, broad is not None), "groups": summarize_groups(rows, broad is not None),
+            "per_char": summarize_chars(rows, chars, broad is not None), "writers": writers,
+            "splits": {writer: get_split(writer) for writer in writers}, "seeds": list(settings.seeds),
+            "neatness": settings.neatness, "judge": {"test_strict": None}}
 
-    def summary(rs):
-        out = {"n": len(rs), "strict": float(np.mean([r["strict"] for r in rs])) if rs else None,
-               "lenient": float(np.mean([r["lenient"] for r in rs])) if rs else None,
-               "stopped": float(np.mean([r["stopped"] for r in rs])) if rs else None}
+
+def read_written_chars(writer: str, items, readers, cap_height: float) -> list[dict]:
+    """One row per written character: what the judge (and the broad reader) read it as."""
+    from src.eval.recognizer import is_read_as_same
+    judge, broad = readers
+    inked = [(char, strokes, stopped) for char, strokes, stopped in items if has_ink(strokes)]
+    batch = [([np.asarray(stroke)[:, :2] for stroke in strokes], cap_height) for _, strokes, _ in inked]
+    readings = judge.recognize(batch)
+    broad_readings = broad.recognize(batch) if broad and batch else [None] * len(inked)
+    rows = []
+    for (char, _, stopped), reading, broad_reading in zip(inked, readings, broad_readings):
+        row = {"writer": writer, "char": char, "pred": reading, "stopped": bool(stopped),
+               "strict": stopped and reading == char, "lenient": stopped and is_read_as_same(reading, char)}
         if broad:
-            out["lenient_broad"] = float(np.mean([r["lenient_broad"] for r in rs])) if rs else None
-        return out
-    by_group = {g: summary([r for r in rows if group_of.get(r["char"]) == g]) for g in cs.GROUPS}
+            row["pred_broad"] = broad_reading
+            row["lenient_broad"] = stopped and is_read_as_same(broad_reading, char)
+        rows.append(row)
+    for char, strokes, stopped in items:
+        if not has_ink(strokes):
+            rows.append({"writer": writer, "char": char, "pred": "", "stopped": bool(stopped), "strict": False,
+                         "lenient": False, **({"pred_broad": "", "lenient_broad": False} if broad else {})})
+    return rows
+
+
+def get_mean(rows: list[dict], key: str) -> float | None:
+    return float(np.mean([row[key] for row in rows])) if rows else None
+
+
+def summarize_rows(rows: list[dict], has_broad: bool) -> dict:
+    summary = {"n": len(rows), "strict": get_mean(rows, "strict"), "lenient": get_mean(rows, "lenient"),
+               "stopped": get_mean(rows, "stopped")}
+    if has_broad:
+        summary["lenient_broad"] = get_mean(rows, "lenient_broad")
+    return summary
+
+
+def summarize_groups(rows: list[dict], has_broad: bool) -> dict:
+    from src import charset as cs
+    by_group = {group: summarize_rows([row for row in rows if cs.get_group_of(row["char"]) == group], has_broad)
+                for group in cs.GROUPS}
+    return {group: summary for group, summary in by_group.items() if summary["n"]}
+
+
+def summarize_chars(rows: list[dict], chars: list[str], has_broad: bool) -> dict:
     per_char = {}
-    for c in chars:
-        rs = [r for r in rows if r["char"] == c]
-        per_char[c] = {"lenient": float(np.mean([r["lenient"] for r in rs])) if rs else None,
-                       "read_as": [r["pred"] for r in rs]}
-        if broad:
-            per_char[c]["lenient_broad"] = float(np.mean([r["lenient_broad"] for r in rs])) if rs else None
-            per_char[c]["read_as_broad"] = [r["pred_broad"] for r in rs]
-    return {"overall": summary(rows), "groups": {g: v for g, v in by_group.items() if v["n"]},
-            "per_char": per_char, "writers": list(writers), "splits": {w: split_of(w) for w in writers},
-            "seeds": list(seeds), "neatness": neatness,
-            "judge": {"test_strict": None}}
+    for char in chars:
+        char_rows = [row for row in rows if row["char"] == char]
+        per_char[char] = {"lenient": get_mean(char_rows, "lenient"), "read_as": [row["pred"] for row in char_rows]}
+        if has_broad:
+            per_char[char]["lenient_broad"] = get_mean(char_rows, "lenient_broad")
+            per_char[char]["read_as_broad"] = [row["pred_broad"] for row in char_rows]
+    return per_char
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    which = ap.add_mutually_exclusive_group(required=True)
+    parser = argparse.ArgumentParser()
+    which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument("--v2", help="a v2 checkpoint to score (src/v2)")
     which.add_argument("--glyphbank", action="store_true", help="score the glyph bank (reference)")
-    ap.add_argument("--split", default="test", help="score this split's letter writers (default test)")
-    ap.add_argument("--writers", default=None, help="comma-separated writers (overrides --split)")
-    ap.add_argument("--seeds", default="0")
-    ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--name", default=None)
-    args = ap.parse_args()
-    t0 = time.time()
+    parser.add_argument("--split", default="test", help="score this split's letter writers (default test)")
+    parser.add_argument("--writers", default=None, help="comma-separated writers (overrides --split)")
+    parser.add_argument("--seeds", default="0")
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--name", default=None)
+    args = parser.parse_args()
+    started = time.time()
     from src import charset as cs
-    kind, ckpt = ("glyphbank", None) if args.glyphbank else ("v2", args.v2)
-    res = score(kind, ckpt, cs.all_chars(), writers=args.writers.split(",") if args.writers else None,
-                seeds=[int(s) for s in args.seeds.split(",")], workers=args.workers, split=args.split)
     from src import weights
-    from src.eval.recognizer import CKPT
-    res["judge"]["test_strict"] = weights.load(CKPT).get("test_strict")
+    from src.eval.recognizer import JUDGE_CHECKPOINT
+    settings = ScoringSettings("glyphbank" if args.glyphbank else "v2", None if args.glyphbank else args.v2,
+                               tuple(args.writers.split(",")) if args.writers else None,
+                               tuple(int(seed) for seed in args.seeds.split(",")), worker_count=args.workers,
+                               split=args.split)
+    result = score_legibility(cs.list_all_chars(), settings)
+    result["judge"]["test_strict"] = weights.load_checkpoint(JUDGE_CHECKPOINT).get("test_strict")
     name = args.name or ("glyphbank" if args.glyphbank else os.path.basename(args.v2).replace(".pt", ""))
     name += "" if args.name or args.writers else f"-{args.split}"
-    os.makedirs(OUT, exist_ok=True)
-    with open(os.path.join(OUT, name + ".json"), "w") as f:
-        json.dump(res, f, ensure_ascii=False, indent=1)
-    o = res["overall"]
-    print(f"{name}: {o['n']} samples, legible {o['lenient']:.1%} (strict {o['strict']:.1%}), "
-          f"stopped {o['stopped']:.1%}  [{time.time() - t0:.0f}s]")
-    for g, v in res["groups"].items():
-        print(f"  {g:7s} n={v['n']:4d}  legible {v['lenient']:.1%}  strict {v['strict']:.1%}  stopped {v['stopped']:.1%}")
+    os.makedirs(OUT_DIR, exist_ok=True)
+    with open(os.path.join(OUT_DIR, name + ".json"), "w") as file:
+        json.dump(result, file, ensure_ascii=False, indent=1)
+    overall = result["overall"]
+    print(f"{name}: {overall['n']} samples, legible {overall['lenient']:.1%} (strict {overall['strict']:.1%}), "
+          f"stopped {overall['stopped']:.1%}  [{time.time() - started:.0f}s]")
+    for group, summary in result["groups"].items():
+        print(f"  {group:7s} n={summary['n']:4d}  legible {summary['lenient']:.1%}  strict {summary['strict']:.1%}  "
+              f"stopped {summary['stopped']:.1%}")
 
 
 if __name__ == "__main__":
