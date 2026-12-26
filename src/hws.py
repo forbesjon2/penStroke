@@ -24,7 +24,7 @@ def write(text: str, style: str = "trn_UJI_W01", seed: int = 0,
     x_height_ratio: scale lowercase letters to this x-height over digit height (about 0.6 in
     running handwriting); None keeps the isolated samples' own sizes.
     checkpoint: for "v2", the model file to write with (a quantized copy such as
-    results/checkpoints/hws-v2.4-small-int4-final.safetensors); None: the newest full model.
+    results/checkpoints/hws-v2.3-small-int4-final.safetensors); None: the newest full model.
     """
     if backend == "glyphbank":
         return get_bank().write(text, style=style, seed=seed, neatness=neatness,

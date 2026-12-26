@@ -1,8 +1,8 @@
 """The animation on the README and the model card: the model writing lines of characters, one
 line after another, in one writer's hand.
 
-    python -m src.eval.showcase --checkpoint results/checkpoints/hws-v2.4-large-final.pt \
-        --out results/v2/penstroke-v2.4.gif
+    python -m src.eval.showcase --checkpoint results/checkpoints/hws-v2.3-large-final.pt \
+        --out results/v2/penstroke-v2.3.gif
 """
 from __future__ import annotations
 

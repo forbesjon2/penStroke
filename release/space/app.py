@@ -24,7 +24,7 @@ from src.hws import write
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MODEL_REPO = "forbesjon2/penstroke"
-MODEL_VERSION = "v2.4"
+MODEL_VERSION = "v2.3"
 CHECKPOINT_DIR = os.path.join(ROOT, "results", "checkpoints")
 MODEL_FILES = {                 # size name -> file in the model repo
     "large": f"hws-{MODEL_VERSION}-large-final.safetensors",

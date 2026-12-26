@@ -44,7 +44,7 @@ PEN_TEMP = (1.0, 0.7)   # pen-state temperature at neatness 0 and 1
 
 
 def is_quantized_copy(path: str) -> bool:
-    """A smaller copy src/quantize.py wrote (hws-v2.4-medium-int8-final.safetensors, ...)."""
+    """A smaller copy src/quantize.py wrote (hws-v2.3-medium-int8-final.safetensors, ...)."""
     return re.search(r"-int\d+-(final|last)\.", os.path.basename(path)) is not None
 
 

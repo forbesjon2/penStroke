@@ -1,11 +1,11 @@
 """How much the quantized copies of a model (src/quantize.py) lose against the model itself.
 
-    python -m src.v2.evaluate --ckpt results/checkpoints/hws-v2.4-large-final.pt
-    python -m src.v2.evaluate --ckpt results/checkpoints/hws-v2.4-medium-int8-final.safetensors --skip-bank
-    python -m src.v2.evaluate --ckpt results/checkpoints/hws-v2.4-small-int4-final.safetensors --skip-bank
-    python -m src.v2.quantized_scores --data data/processed/v2_chars-2.4.npz \
-        results/checkpoints/hws-v2.4-large-final.pt results/checkpoints/hws-v2.4-medium-int8-final.safetensors \
-        results/checkpoints/hws-v2.4-small-int4-final.safetensors
+    python -m src.v2.evaluate --ckpt results/checkpoints/hws-v2.3-large-final.pt
+    python -m src.v2.evaluate --ckpt results/checkpoints/hws-v2.3-medium-int8-final.safetensors --skip-bank
+    python -m src.v2.evaluate --ckpt results/checkpoints/hws-v2.3-small-int4-final.safetensors --skip-bank
+    python -m src.v2.quantized_scores --data data/processed/v2_chars-2.2.npz \
+        results/checkpoints/hws-v2.3-large-final.pt results/checkpoints/hws-v2.3-medium-int8-final.safetensors \
+        results/checkpoints/hws-v2.3-small-int4-final.safetensors
 
 The first checkpoint is the reference. For each:
 

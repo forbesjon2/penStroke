@@ -1,9 +1,9 @@
 """Smaller copies of a released network: its weight matrices stored as 8-bit or 4-bit integers.
 
-    python -m src.quantize results/checkpoints/hws-v2.4-large-final.pt \
-        results/checkpoints/hws-v2.4-medium-int8-final.safetensors --bits 8
-    python -m src.quantize results/checkpoints/hws-v2.4-large-final.pt \
-        results/checkpoints/hws-v2.4-small-int4-final.safetensors --bits 4
+    python -m src.quantize results/checkpoints/hws-v2.3-large-final.pt \
+        results/checkpoints/hws-v2.3-medium-int8-final.safetensors --bits 8
+    python -m src.quantize results/checkpoints/hws-v2.3-large-final.pt \
+        results/checkpoints/hws-v2.3-small-int4-final.safetensors --bits 4
 
 Weight-only, symmetric quantization of the 2-D weights (the linear layers and the embedding
 tables); biases and layer norms stay float32 (they are a few percent of the parameters).

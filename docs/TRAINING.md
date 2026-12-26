@@ -97,11 +97,33 @@ python -m src.v2.train --data data/processed/v2_chars-2.2.npz --gen data/process
 python -m src.v2.evaluate --ckpt results/checkpoints/hws-v2.3-large-final.pt --split test
 ```
 
+## Quantized copies
+
+The medium and small models are v2.3-large's own weights stored in fewer bits: 8 bits (medium)
+and 4 bits in groups of 32 (small). The mixture and pen heads stay 32-bit, and the 4-bit copy
+keeps the embeddings and the input layer at 8 bits: they are what quantizing hurts most. A copy
+is read back to 32-bit floats when it loads, so it is smaller to download but writes no faster.
+
+```bash
+python -m src.quantize results/checkpoints/hws-v2.3-large-final.pt \
+    results/checkpoints/hws-v2.3-medium-int8-final.safetensors --bits 8
+python -m src.quantize results/checkpoints/hws-v2.3-large-final.pt \
+    results/checkpoints/hws-v2.3-small-int4-final.safetensors --bits 4
+python -m src.v2.evaluate --ckpt results/checkpoints/hws-v2.3-medium-int8-final.safetensors --split test --skip-bank
+python -m src.v2.evaluate --ckpt results/checkpoints/hws-v2.3-small-int4-final.safetensors --split test --skip-bank
+# size, validation loss and legibility of each copy against the large model
+python -m src.v2.quantized_scores --data data/processed/v2_chars-2.2.npz \
+    results/checkpoints/hws-v2.3-large-final.pt results/checkpoints/hws-v2.3-medium-int8-final.safetensors \
+    results/checkpoints/hws-v2.3-small-int4-final.safetensors
+```
+
 ## Other checks
 
 ```bash
 python -m src.eval.legibility --v2 results/checkpoints/hws-v2.3-large-final.pt   # words and math
 python -m src.eval.spacing --v2 results/checkpoints/hws-v2.3-large-final.pt      # letter spacing
+python -m src.eval.showcase --checkpoint results/checkpoints/hws-v2.3-large-final.pt \
+    --out results/v2/penstroke-v2.3.gif                                          # the README's animation
 python -m src.eval.timing       # the speed model against real recorded timing
 python -m src.viewer            # browse the samples by writer and character: results/viewer.html
 ```
